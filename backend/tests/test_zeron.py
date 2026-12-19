@@ -12,9 +12,15 @@ from fastapi.testclient import TestClient
 from backend.app.agents.ast_archaeologist import inspect_service_ast
 from backend.app.agents.critic import CriticVerifier
 from backend.app.config import Settings
+from backend.app.db import Database
 from backend.app.main import ZeronRuntime, create_app
 from backend.app.schemas import ChaosScenario, CitationItem, MitigationProposal
-from sandbox.services import checkout_service, revert_all_sandbox_patches
+from sandbox.services import (
+    checkout_service,
+    orders_api,
+    payment_worker,
+    revert_all_sandbox_patches,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -212,3 +218,56 @@ def test_full_end_to_end_live_remediation_copilot_sql_and_benchmark_eval(client:
     # Verify /docs Swagger endpoint is reachable
     docs = client.get("/docs")
     assert docs.status_code == 200
+
+
+def test_sandbox_pool_leak_circuit_breaker_and_readonly_sql_guard(isolated_settings: Settings):
+    # 1. Verify orders_api pool exhaustion under leak vs safe context manager
+    orders_api.FAULT_POOL_LEAK_ENABLED = True
+    orders_api._POOL.in_use = 0
+    for _ in range(orders_api.POOL_MAX_CONNECTIONS):
+        orders_api.fetch_order_stream("tenant-a", early_break=True)
+    with pytest.raises(TimeoutError):
+        orders_api.fetch_order_stream("tenant-a", early_break=True)
+
+    orders_api.FAULT_POOL_LEAK_ENABLED = False
+    orders_api._POOL.in_use = 0
+    rows = orders_api.fetch_order_stream("tenant-a", early_break=True)
+    assert len(rows) == 1
+    assert orders_api._POOL.in_use == 0
+
+    # 2. Verify payment_worker circuit breaker fast-fail
+    payment_worker.FAULT_RETRY_STORM_ENABLED = False
+    payment_worker.CIRCUIT_BREAKER_OPEN = True
+    res = payment_worker.charge_card_with_retry({"amount": 100}, simulate_downstream_slow=True)
+    assert res["status"] == "fast_fail_circuit_open"
+    assert res["attempts"] == 0
+
+    # 3. Verify CriticVerifier blocks DROP TABLE, os.system, subprocess shell=True, and syntax errors
+    critic = CriticVerifier()
+    retrieved = [CitationItem(citation_id="commit:9a4f", node_type="GitCommit", title="t", snippet="s")]
+    for bad_code, bad_diff in [
+        ("import os\ndef f():\n    os.system('rm -rf /')\n", "+ os.system('rm')"),
+        ("import subprocess\ndef f():\n    subprocess.run('ls', shell=True)\n", "+ subprocess.run('ls', shell=True)"),
+        ("def broken(:\n    pass\n", "+ DROP TABLE users;"),
+    ]:
+        prop = MitigationProposal(
+            root_cause_summary="bad",
+            confidence_score=0.5,
+            rollback_command="echo ok",
+            fix_diff=bad_diff,
+            proposed_write_action="apply",
+            citations=["commit:9a4f"],
+        )
+        v = critic.evaluate(prop, bad_code, retrieved, set())
+        assert v.passed is False
+
+    # 4. Verify Database.execute_readonly_sql rejects mutating SQL
+    db = Database(isolated_settings.db_path)
+    for unsafe_sql in [
+        "DROP TABLE telemetry_metrics",
+        "DELETE FROM incidents",
+        "INSERT INTO audit_logs VALUES ('1','2','3','4','5','6','7')",
+        "UPDATE incidents SET status='healed'",
+    ]:
+        with pytest.raises(ValueError):
+            db.execute_readonly_sql(unsafe_sql)
