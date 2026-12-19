@@ -1,0 +1,86 @@
+# ZERON — Enterprise Autonomous Multi-Agent AI SRE Platform
+
+**ZERON** is a self-contained AI Systems Engineering backend & orchestrator for zero-downtime incident detection, AST-grounded root-cause localization, adversarial safety verification, hybrid GraphRAG retrieval, multimodal voice/text copilot triage, and human-in-the-loop self-healing.
+
+Designed to connect directly with a React / Lovable War-Room frontend (`http://localhost:5173`) and includes an integrated dark tactical War-Room UI (`frontend/`) plus interactive Swagger docs at `http://127.0.0.1:8000/docs`.
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    UI["Lovable / React War-Room UI (:5173 / :8000)"] <-->|REST + SSE| API["FastAPI Backend (:8000 /docs)"]
+    Chaos["Chaos Fault Injector\n(bad_commit, memory_leak, db_pool_exhaustion, latency_spike)"] --> Sandbox["Runnable Python Sandbox\n(sandbox/services/*.py)"]
+    Sandbox --> ML["IsolationForest + Rolling Z-Score\n+ TF-IDF Log Clustering"]
+    ML --> Orch["Multi-Agent Orchestrator\nanomaly_ml -> graphrag_context -> parallel(telemetry_detective, code_archaeologist)"]
+    Orch --> Strat["mitigation_strategist"]
+    Strat --> Critic["critic_verifier\n(Citations + ast.parse + Safety Scan)"]
+    Critic -->|1 bounded retry on failure| Strat
+    Critic -->|passed| Gate["guardrail_gate\n(Blocks unapproved writes)"]
+    Gate -->|POST /api/incidents/id/approve| Heal["Live Reversible Code Patch\n+ Self-Learning Postmortem -> GraphRAG"]
+    Orch <--> Graph["Hybrid GraphRAG (RRF)\nNetworkX 2-hop + BM25 + TF-IDF Cosine"]
+    API --> Copilot["Voice / Text Copilot\n(Whisper + SQL Inspector + GraphRAG)"]
+    API --> LLMOps["LLMOps Ledger & Evals\n(OTel Spans + 4-Scenario Benchmark Runner)"]
+```
+
+### Core Engineering Pillars
+
+1. **Multi-Agent Pipeline + Adversarial `critic_verifier` (`backend/app/agents/`)**
+   - Stateful async workflow streaming real-time SSE events (`GET /api/incidents/{id}/stream`):
+     `anomaly_ml` ➔ `graphrag_context` ➔ parallel `[telemetry_detective, code_archaeologist]` ➔ `mitigation_strategist` ➔ `critic_verifier` ➔ `guardrail_gate` (`awaiting_approval`) ➔ `healed`.
+   - `code_archaeologist` parses the real Python AST (`ast` module) of `sandbox/services/*.py` to isolate exact function names, line numbers, code blocks, and structural anti-patterns.
+   - `critic_verifier` strictly validates citation grounding, runs `ast.parse()` syntax validation, and scans for unsafe patterns (`eval`, `exec`, `os.system`, `shell=True`, wildcard `DROP/DELETE`, missing timeouts) with a bounded self-correction retry loop.
+   - Tiered **Model Router** routes triage to fast tier (`gpt-4o-mini` / offline deterministic) and synthesis/verification to reasoning tier (`claude-3-5-sonnet` / `gpt-4o` / offline deterministic).
+
+2. **Hybrid BM25 + GraphRAG RRF (`backend/app/graphrag.py`)**
+   - Persistent `NetworkX` service & knowledge graph (`Services`, `Endpoints`, `GitCommits`, `Postmortems`, `Runbooks`) persisted to JSON & SQLite.
+   - Explicit **Reciprocal Rank Fusion (RRF)** combining `graph_score` (2-hop structural blast-radius distance), `bm25_score` (`k1=1.5, b=0.75`), and `semantic_score` (TF-IDF cosine similarity).
+
+3. **Isolation Forest Anomaly ML & Log Compression (`backend/app/anomaly.py`)**
+   - 2-second continuous background telemetry ticker across 6 microservices (`api-gateway`, `auth-service`, `checkout-service`, `orders-db`, `payment-worker`, `recommendation-worker`).
+   - Multivariate anomaly detection using `scikit-learn` `IsolationForest` + rolling Z-score (`numpy`), paired with template-normalized TF-IDF agglomerative log clustering.
+
+4. **Runnable Chaos Sandbox & Live Self-Healing (`sandbox/services/`)**
+   - Live runnable Python modules (`checkout_service.py`, `recommendation_worker.py`, `orders_api.py`, `payment_worker.py`, `auth_service.py`, `api_gateway.py`) with fault toggles and reversible code remediation on `/approve` (`POST /api/sandbox/revert` resets demos cleanly).
+
+5. **Multimodal Voice Copilot (`backend/app/copilot.py`)**
+   - `POST /api/copilot/ask` supports JSON and `multipart/form-data` audio uploads (`faster-whisper` / OpenAI Whisper / graceful fallback), combining a read-only **SQL Telemetry Inspector** tool and **GraphRAG Lookup** tool.
+
+6. **LLMOps Ledger & Automated Benchmark Evals (`backend/app/evals/runner.py`)**
+   - Tracks OpenTelemetry-style spans (`trace_id`, `span_id`, `agent_node`, `model_tier`, `tokens_in`, `tokens_out`, `cost_usd`, `duration_ms`), Model Router cost savings %, and Guardrail audit events in SQLite (`zeron.db`).
+   - `POST /api/llmops/run-eval` runs all 4 chaos scenarios end-to-end and scores Root-Cause Accuracy %, Citation Faithfulness/Precision %, Patch Syntax & Safety Pass Rate %, MTTD, and Router Savings %.
+
+## 1-Command Startup & Swagger Docs
+
+```bash
+pip install -r backend/requirements.txt && uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```
+
+- **Swagger / OpenAPI Docs:** http://127.0.0.1:8000/docs
+- **Health Check:** http://127.0.0.1:8000/api/health
+- **Docker Compose:** `docker compose up --build`
+
+## API Routes
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/docs` | Interactive Swagger / OpenAPI documentation |
+| `GET` | `/api/health` | System health, active chaos faults, sandbox probes, graph stats |
+| `GET` | `/api/telemetry/live` | Live 2s rolling telemetry series, service snapshots, sandbox probes |
+| `POST` | `/api/chaos/inject` | Inject fault (`bad_commit`, `memory_leak`, `db_pool_exhaustion`, `latency_spike`) |
+| `POST` | `/api/sandbox/revert` | Revert applied sandbox remediations for clean demo re-runs |
+| `GET` | `/api/incidents` | List all persisted incidents |
+| `GET` | `/api/incidents/{id}` | Detailed incident report, AST findings, Critic verdict, diffs, evals |
+| `GET` | `/api/incidents/{id}/stream` | Real-time SSE stream of agent node transitions & Critic retries |
+| `POST` | `/api/incidents/{id}/approve` | HITL gate: execute reversible remediation, heal telemetry, save new postmortem |
+| `GET` | `/api/graph` | Full NetworkX graph + blast-radius highlighting + RRF `search_hits` |
+| `GET` | `/api/graph/query` | Hybrid GraphRAG search (`GET`) with RRF score breakdown |
+| `POST` | `/api/graph/search` | Hybrid GraphRAG search (`POST`) returning `vector_score`, `bm25_score`, `graph_score`, `graph_hops`, `rrf_score` |
+| `POST` | `/api/copilot/ask` | Multimodal text/voice Copilot with SQL Telemetry Inspector & GraphRAG tools |
+| `GET` | `/api/llmops/metrics` | OTel spans, Model Router savings %, MTTD, Guardrail audit logs, latest eval |
+| `POST` | `/api/llmops/run-eval` | Run automated 4-scenario benchmark eval suite & persist score report |
+
+## Verification
+
+```bash
+pytest -v backend/tests/test_zeron.py
+```

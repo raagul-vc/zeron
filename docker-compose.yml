@@ -1,0 +1,20 @@
+services:
+  zeron:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zeron-platform
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.example
+    environment:
+      - ZERON_DATA_DIR=/app/data
+      - ZERON_DB_PATH=/app/data/zeron.db
+      - ZERON_GRAPH_PATH=/app/data/knowledge_graph.json
+    volumes:
+      - zeron_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  zeron_data:
