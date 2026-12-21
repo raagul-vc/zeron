@@ -46,7 +46,12 @@ export interface CitationItem {
   snippet: string;
   service?: string | null;
   score: number;
+  rrf_score: number;
   vector_score: number;
+  semantic_score: number;
+  bm25_score: number;
+  graph_score: number;
+  graph_hops: number;
   hop_distance: number;
   metadata: Record<string, unknown>;
 }
@@ -55,7 +60,13 @@ export interface GuardrailEvent {
   event_id: string;
   incident_id: string;
   action_name: string;
-  status: 'write_action_blocked' | 'approved_executed' | 'citation_verified' | 'citation_warning';
+  status:
+    | 'write_action_blocked'
+    | 'approved_executed'
+    | 'citation_verified'
+    | 'citation_warning'
+    | 'critic_rejected'
+    | 'critic_approved';
   reason: string;
   timestamp: string;
   actor: string;
@@ -63,7 +74,7 @@ export interface GuardrailEvent {
 
 export interface AgentStepTrace {
   node: string;
-  status: 'started' | 'completed' | 'blocked';
+  status: 'started' | 'completed' | 'blocked' | 'retried';
   summary: string;
   model_tier: string;
   model_name: string;
@@ -107,11 +118,21 @@ export interface IncidentRecord {
   log_compression?: LogCompressionSummary | null;
   telemetry_findings: Record<string, unknown>;
   code_findings: Record<string, unknown>;
+  critic_report?: {
+    passed?: boolean;
+    attempts?: number;
+    syntax_valid?: boolean;
+    safety_passed?: boolean;
+    citations_valid?: boolean;
+    issues?: string[];
+    feedback?: string;
+  };
   mitigation?: MitigationProposal | null;
   retrieved_context: CitationItem[];
   guardrail_events: GuardrailEvent[];
   agent_trace: AgentStepTrace[];
   eval_scores: Record<string, number>;
+  remediation_result?: Record<string, unknown>;
   learned_postmortem_id?: string | null;
 }
 
@@ -137,14 +158,18 @@ export interface GraphResponse {
   active_incident_id?: string | null;
   root_service?: string | null;
   impacted_services: string[];
+  search_hits?: CitationItem[];
   stats: Record<string, number>;
 }
 
 export interface CopilotAskResponse {
   query: string;
+  transcribed_from_audio?: boolean;
   answer: string;
   citations: CitationItem[];
   telemetry_table: Array<Record<string, unknown>>;
+  graph_hits?: CitationItem[];
+  sql_query_used?: string | null;
   model_tier: string;
   model_name: string;
   latency_ms: number;
@@ -158,11 +183,40 @@ export interface LLMOpsSpan {
   model_tier: string;
   model_name: string;
   latency_ms: number;
+  duration_ms: number;
   tokens_in: number;
   tokens_out: number;
   cost_usd: number;
   reasoning_baseline_cost_usd: number;
   timestamp: string;
+}
+
+export interface ScenarioEvalResult {
+  scenario: string;
+  expected_root_service: string;
+  predicted_root_service: string;
+  expected_commit_id: string;
+  predicted_commit_id?: string | null;
+  root_cause_correct: boolean;
+  citation_faithfulness: number;
+  citation_precision: number;
+  patch_syntax_safe: boolean;
+  critic_passed: boolean;
+  mttd_ms: number;
+  router_savings_pct: number;
+}
+
+export interface EvalRunResult {
+  eval_id: string;
+  created_at: string;
+  scenarios_tested: number;
+  root_cause_accuracy_pct: number;
+  citation_faithfulness_pct: number;
+  citation_precision_pct: number;
+  patch_syntax_safety_pass_rate_pct: number;
+  avg_mttd_ms: number;
+  model_router_cost_savings_pct: number;
+  scenario_results: ScenarioEvalResult[];
 }
 
 export interface LLMOpsMetricsResponse {
@@ -180,10 +234,12 @@ export interface LLMOpsMetricsResponse {
   tier_split: Record<string, { calls: number; tokens: number; cost_usd: number; avg_latency_ms: number }>;
   guardrail_logs: GuardrailEvent[];
   recent_spans: LLMOpsSpan[];
+  latest_eval?: EvalRunResult | null;
 }
 
 export interface HealthResponse {
   status: string;
+  version?: string;
   system_state: 'HEALTHY' | 'INCIDENT ACTIVE';
   active_faults: Record<string, number>;
   active_incident_id?: string | null;

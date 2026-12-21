@@ -2,6 +2,7 @@ import type {
   ChaosScenario,
   CitationItem,
   CopilotAskResponse,
+  EvalRunResult,
   GraphResponse,
   HealthResponse,
   IncidentRecord,
@@ -46,6 +47,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ scenario, intensity: 1.0, auto_investigate: true }),
     }),
+  revertSandbox: () =>
+    requestJson<{ status: string; reverted_files: number; cleared_faults: string[] }>('/api/sandbox/revert', {
+      method: 'POST',
+    }),
   approveIncident: (id: string, approvedBy = 'oncall-sre@zeron.ai') =>
     requestJson<{
       incident_id: string;
@@ -63,16 +68,21 @@ export const api = {
     requestJson<GraphResponse>(
       `/api/graph${incidentId ? `?incident_id=${encodeURIComponent(incidentId)}` : ''}`
     ),
-  queryGraph: (q: string, service?: string) =>
-    requestJson<CitationItem[]>(
-      `/api/graph/query?q=${encodeURIComponent(q)}${service ? `&service=${encodeURIComponent(service)}` : ''}`
-    ),
+  searchGraph: (query: string, service?: string, topK = 8) =>
+    requestJson<CitationItem[]>('/api/graph/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, service: service || null, top_k: topK }),
+    }),
   askCopilot: (query: string, incidentId?: string | null, service?: string | null) =>
     requestJson<CopilotAskResponse>('/api/copilot/ask', {
       method: 'POST',
       body: JSON.stringify({ query, incident_id: incidentId || null, service: service || null }),
     }),
   getLLMOpsMetrics: () => requestJson<LLMOpsMetricsResponse>('/api/llmops/metrics'),
+  runBenchmarkEval: () =>
+    requestJson<EvalRunResult>('/api/llmops/run-eval', {
+      method: 'POST',
+    }),
 };
 
 export function subscribeIncidentStream(
@@ -88,11 +98,11 @@ export function subscribeIncidentStream(
       // ignore malformed keep-alives
     }
   };
-  for (const evtName of ['node_started', 'node_completed', 'awaiting_approval', 'incident_healed']) {
+  for (const evtName of ['node_started', 'node_completed', 'critic_rejected', 'awaiting_approval', 'incident_healed']) {
     es.addEventListener(evtName, handler);
   }
   es.onerror = () => {
-    // Allow browser native reconnect or caller fallback
+    // Allow browser native reconnect or polling fallback
   };
   return () => es.close();
 }

@@ -25,6 +25,7 @@ export function App() {
   const [graph, setGraph] = useState<GraphResponse | null>(null);
   const [llmops, setLlmops] = useState<LLMOpsMetricsResponse | null>(null);
   const [injecting, setInjecting] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [approving, setApproving] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotPrefill, setCopilotPrefill] = useState<string | undefined>(undefined);
@@ -54,7 +55,7 @@ export function App() {
         });
       }
     } catch {
-      // Keep polling resilient during reload
+      // Keep polling resilient
     }
   }, []);
 
@@ -66,7 +67,6 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [refreshAll, activeIncident?.id]);
 
-  // Subscribe to SSE updates for active incident
   useEffect(() => {
     if (!activeIncident?.id) return;
     const unsub = subscribeIncidentStream(activeIncident.id, () => {
@@ -86,6 +86,16 @@ export function App() {
     }
   };
 
+  const handleResetSandbox = async () => {
+    setResetting(true);
+    try {
+      await api.revertSandbox();
+      await refreshAll(activeIncident?.id);
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const handleApproveHeal = async (id: string) => {
     setApproving(true);
     try {
@@ -94,6 +104,11 @@ export function App() {
     } finally {
       setApproving(false);
     }
+  };
+
+  const handleRunEval = async () => {
+    await api.runBenchmarkEval();
+    await refreshAll(activeIncident?.id);
   };
 
   const handleAskCitation = (citationId: string) => {
@@ -108,7 +123,9 @@ export function App() {
         scenario={scenario}
         onScenarioChange={setScenario}
         onInjectFault={() => void handleInjectFault()}
+        onResetSandbox={() => void handleResetSandbox()}
         injecting={injecting}
+        resetting={resetting}
         copilotOpen={copilotOpen}
         onToggleCopilot={() => setCopilotOpen((o) => !o)}
       />
@@ -132,7 +149,7 @@ export function App() {
 
           {activeTab === 'graphrag' && <GraphExplorerView graph={graph} />}
 
-          {activeTab === 'llmops' && <LLMOpsView metrics={llmops} />}
+          {activeTab === 'llmops' && <LLMOpsView metrics={llmops} onRunEval={handleRunEval} />}
         </main>
       </div>
 

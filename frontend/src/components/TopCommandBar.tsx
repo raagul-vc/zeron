@@ -1,4 +1,4 @@
-import { Flame, Bot, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
+import { Flame, Bot, RotateCcw, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
 import type { ChaosScenario, HealthResponse } from '../types';
 
 interface Props {
@@ -6,7 +6,9 @@ interface Props {
   scenario: ChaosScenario;
   onScenarioChange: (s: ChaosScenario) => void;
   onInjectFault: () => void;
+  onResetSandbox: () => void;
   injecting: boolean;
+  resetting: boolean;
   copilotOpen: boolean;
   onToggleCopilot: () => void;
 }
@@ -23,7 +25,9 @@ export function TopCommandBar({
   scenario,
   onScenarioChange,
   onInjectFault,
+  onResetSandbox,
   injecting,
+  resetting,
   copilotOpen,
   onToggleCopilot,
 }: Props) {
@@ -38,7 +42,7 @@ export function TopCommandBar({
           </div>
           <span>ZERON</span>
           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
-            AUTONOMOUS AI SRE
+            AUTONOMOUS AI SRE {health?.version ? `v${health.version}` : ''}
           </span>
         </div>
 
@@ -66,6 +70,16 @@ export function TopCommandBar({
         <button className="btn btn-chaos" onClick={onInjectFault} disabled={injecting}>
           <Flame size={15} />
           {injecting ? 'Injecting & Investigating...' : 'Inject Fault'}
+        </button>
+
+        <button
+          className="btn"
+          onClick={onResetSandbox}
+          disabled={resetting}
+          title="Revert sandbox code patches & clear faults"
+        >
+          <RotateCcw size={14} />
+          {resetting ? 'Resetting...' : 'Reset Sandbox'}
         </button>
 
         <button

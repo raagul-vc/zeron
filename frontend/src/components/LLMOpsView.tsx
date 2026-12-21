@@ -1,11 +1,15 @@
-import { Cpu, ShieldAlert, Timer, TrendingDown } from 'lucide-react';
+import { useState } from 'react';
+import { Cpu, Play, ShieldAlert, Timer, TrendingDown } from 'lucide-react';
 import type { LLMOpsMetricsResponse } from '../types';
 
 interface Props {
   metrics: LLMOpsMetricsResponse | null;
+  onRunEval: () => Promise<void>;
 }
 
-export function LLMOpsView({ metrics }: Props) {
+export function LLMOpsView({ metrics, onRunEval }: Props) {
+  const [runningEval, setRunningEval] = useState(false);
+
   if (!metrics) {
     return (
       <div className="panel mono" style={{ color: 'var(--text-muted)' }}>
@@ -18,6 +22,15 @@ export function LLMOpsView({ metrics }: Props) {
   const reasonBucket = metrics.tier_split['reasoning'];
   const totalCalls = (fastBucket?.calls || 0) + (reasonBucket?.calls || 0);
   const fastPct = totalCalls ? Math.round(((fastBucket?.calls || 0) / totalCalls) * 100) : 0;
+
+  const triggerEval = async () => {
+    setRunningEval(true);
+    try {
+      await onRunEval();
+    } finally {
+      setRunningEval(false);
+    }
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -77,6 +90,68 @@ export function LLMOpsView({ metrics }: Props) {
         </div>
       </div>
 
+      {/* Benchmark Eval Runner */}
+      <div className="panel">
+        <div className="panel-header">
+          <div className="panel-title">
+            <Play size={16} color="var(--emerald)" />
+            <span>Automated 4-Scenario Benchmark Eval Suite</span>
+          </div>
+          <button className="btn btn-heal" onClick={() => void triggerEval()} disabled={runningEval}>
+            <Play size={14} />
+            {runningEval ? 'Running 4 Scenarios...' : 'Run Benchmark Eval'}
+          </button>
+        </div>
+
+        {metrics.latest_eval ? (
+          <div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+              <span className="badge cyan">{metrics.latest_eval.eval_id}</span>
+              <span className="badge emerald">Root-Cause: {metrics.latest_eval.root_cause_accuracy_pct}%</span>
+              <span className="badge emerald">Safety Pass: {metrics.latest_eval.patch_syntax_safety_pass_rate_pct}%</span>
+              <span className="badge cyan">Faithfulness: {metrics.latest_eval.citation_faithfulness_pct}%</span>
+              <span className="badge">MTTD: {metrics.latest_eval.avg_mttd_ms}ms</span>
+              <span className="badge emerald">Router Savings: {metrics.latest_eval.model_router_cost_savings_pct}%</span>
+            </div>
+
+            <div style={{ overflowX: 'auto' }}>
+              <table className="table-compact">
+                <thead>
+                  <tr>
+                    <th>Scenario</th>
+                    <th>Predicted Root</th>
+                    <th>Commit</th>
+                    <th>Faithfulness</th>
+                    <th>Safety</th>
+                    <th>MTTD (ms)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {metrics.latest_eval.scenario_results.map((sc) => (
+                    <tr key={sc.scenario}>
+                      <td style={{ color: 'var(--text-primary)' }}>{sc.scenario}</td>
+                      <td>{sc.predicted_root_service}</td>
+                      <td style={{ color: 'var(--cyan)' }}>{sc.predicted_commit_id || '-'}</td>
+                      <td>{(sc.citation_faithfulness * 100).toFixed(0)}%</td>
+                      <td>
+                        <span className={`badge ${sc.patch_syntax_safe && sc.critic_passed ? 'emerald' : 'crimson'}`}>
+                          {sc.patch_syntax_safe && sc.critic_passed ? 'PASS' : 'FAIL'}
+                        </span>
+                      </td>
+                      <td>{sc.mttd_ms} ms</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            Click <strong>Run Benchmark Eval</strong> to evaluate all 4 chaos fault scenarios end-to-end.
+          </div>
+        )}
+      </div>
+
       {/* OTel Agent Span Breakdown */}
       <div className="panel">
         <div className="panel-header">
@@ -97,7 +172,7 @@ export function LLMOpsView({ metrics }: Props) {
                 <th>Agent Node</th>
                 <th>Tier</th>
                 <th>Model</th>
-                <th>Latency</th>
+                <th>Duration</th>
                 <th>Tokens (In/Out)</th>
                 <th>Cost (USD)</th>
               </tr>
@@ -113,7 +188,7 @@ export function LLMOpsView({ metrics }: Props) {
                     </span>
                   </td>
                   <td>{s.model_name}</td>
-                  <td>{s.latency_ms} ms</td>
+                  <td>{s.duration_ms || s.latency_ms} ms</td>
                   <td>
                     {s.tokens_in} / {s.tokens_out}
                   </td>
@@ -137,7 +212,7 @@ export function LLMOpsView({ metrics }: Props) {
         <div className="panel-header">
           <div className="panel-title">
             <ShieldAlert size={16} color="var(--amber)" />
-            <span>Guardrail Policy Audit Log</span>
+            <span>Guardrail & Critic Policy Audit Log</span>
           </div>
         </div>
         {metrics.guardrail_logs.length > 0 ? (
@@ -149,9 +224,11 @@ export function LLMOpsView({ metrics }: Props) {
                 </span>
                 <span
                   className={`badge ${
-                    g.status === 'write_action_blocked'
+                    g.status === 'write_action_blocked' || g.status === 'critic_rejected'
                       ? 'amber'
-                      : g.status === 'approved_executed' || g.status === 'citation_verified'
+                      : g.status === 'approved_executed' ||
+                        g.status === 'citation_verified' ||
+                        g.status === 'critic_approved'
                       ? 'emerald'
                       : 'crimson'
                   }`}

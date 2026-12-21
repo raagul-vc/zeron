@@ -18,7 +18,7 @@ export function GraphExplorerView({ graph }: Props) {
     if (!query.trim()) return;
     setLoading(true);
     try {
-      const res = await api.queryGraph(query, serviceFilter || undefined);
+      const res = await api.searchGraph(query, serviceFilter || undefined, 8);
       setHits(res);
     } finally {
       setLoading(false);
@@ -35,14 +35,15 @@ export function GraphExplorerView({ graph }: Props) {
     );
   });
 
+  const displayHits = hits.length > 0 ? hits : graph?.search_hits || [];
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Hybrid Query Inspector */}
       <div className="panel">
         <div className="panel-header">
           <div className="panel-title">
             <Sparkles size={16} color="var(--cyan)" />
-            <span>Hybrid GraphRAG Query Inspector (2-Hop Traversal + TF-IDF Cosine RRF)</span>
+            <span>Hybrid GraphRAG Explorer (2-Hop Graph + BM25 + TF-IDF Cosine RRF)</span>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             {Object.entries(graph?.stats || {}).map(([k, v]) => (
@@ -59,6 +60,7 @@ export function GraphExplorerView({ graph }: Props) {
             style={{ flex: 1, minWidth: 240 }}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && void runQuery()}
             placeholder="Query services, commits, runbooks, or postmortem symptoms..."
           />
           <select
@@ -74,22 +76,24 @@ export function GraphExplorerView({ graph }: Props) {
             <option value="api-gateway">api-gateway</option>
             <option value="auth-service">auth-service</option>
           </select>
-          <button className="btn btn-cyan" onClick={runQuery} disabled={loading}>
+          <button className="btn btn-cyan" onClick={() => void runQuery()} disabled={loading}>
             <Search size={14} />
-            {loading ? 'Retrieving...' : 'Run Hybrid Query'}
+            {loading ? 'Retrieving...' : 'Run Hybrid RRF Search'}
           </button>
         </div>
 
-        {hits.length > 0 && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 10 }}>
-            {hits.map((h) => (
+        {displayHits.length > 0 && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(330px, 1fr))', gap: 10 }}>
+            {displayHits.map((h) => (
               <div key={h.citation_id} className="log-row" style={{ marginBottom: 0 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, flexWrap: 'wrap', gap: 4 }}>
                   <span className="badge cyan">{h.citation_id}</span>
-                  <div style={{ display: 'flex', gap: 5 }}>
-                    <span className="badge">hop {h.hop_distance === 99 ? '∞' : h.hop_distance}</span>
-                    <span className="badge emerald">vec {h.vector_score.toFixed(2)}</span>
-                    <span className="badge amber">rrf {h.score.toFixed(3)}</span>
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    <span className="badge">hops {h.graph_hops === 99 ? '∞' : h.graph_hops}</span>
+                    <span className="badge">graph {(h.graph_score ?? 0).toFixed(2)}</span>
+                    <span className="badge">bm25 {(h.bm25_score ?? 0).toFixed(2)}</span>
+                    <span className="badge emerald">sem {(h.semantic_score ?? h.vector_score ?? 0).toFixed(2)}</span>
+                    <span className="badge amber">rrf {(h.rrf_score ?? h.score).toFixed(3)}</span>
                   </div>
                 </div>
                 <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{h.title}</div>
@@ -102,7 +106,6 @@ export function GraphExplorerView({ graph }: Props) {
         )}
       </div>
 
-      {/* Full Searchable Knowledge Graph Inventory */}
       <div className="panel">
         <div className="panel-header">
           <div className="panel-title">

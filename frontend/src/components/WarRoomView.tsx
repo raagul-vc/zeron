@@ -3,10 +3,12 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Code2,
   FileDiff,
   GitBranch,
   Layers,
   Shield,
+  ShieldCheck,
   Terminal,
 } from 'lucide-react';
 import type {
@@ -28,13 +30,14 @@ interface Props {
 }
 
 const PIPELINE_NODES = [
-  { id: 'anomaly_ml', label: 'Anomaly ML', x: 75, y: 85 },
-  { id: 'graphrag_context', label: 'GraphRAG', x: 225, y: 85 },
-  { id: 'telemetry_detective', label: 'Telemetry Det.', x: 395, y: 42 },
-  { id: 'code_archaeologist', label: 'Code Arch.', x: 395, y: 128 },
-  { id: 'mitigation_strategist', label: 'Mitigation', x: 565, y: 85 },
-  { id: 'guardrail_gate', label: 'Guardrail Gate', x: 725, y: 85 },
-  { id: 'healed', label: 'Self-Healed', x: 875, y: 85 },
+  { id: 'anomaly_ml', label: 'Anomaly ML', x: 66, y: 85 },
+  { id: 'graphrag_context', label: 'GraphRAG', x: 196, y: 85 },
+  { id: 'telemetry_detective', label: 'Telemetry Det.', x: 342, y: 42 },
+  { id: 'code_archaeologist', label: 'AST Arch.', x: 342, y: 128 },
+  { id: 'mitigation_strategist', label: 'Mitigation', x: 488, y: 85 },
+  { id: 'critic_verifier', label: 'Critic Judge', x: 626, y: 85 },
+  { id: 'guardrail_gate', label: 'Guardrail', x: 764, y: 85 },
+  { id: 'healed', label: 'Self-Healed', x: 896, y: 85 },
 ];
 
 const SERVICE_LAYOUT: Record<string, { x: number; y: number }> = {
@@ -56,7 +59,7 @@ export function WarRoomView({
   approving,
   onAskCitation,
 }: Props) {
-  const [selectedNodeId, setSelectedNodeId] = useState<string>('mitigation_strategist');
+  const [selectedNodeId, setSelectedNodeId] = useState<string>('critic_verifier');
 
   const stepByNode = useMemo(() => {
     const map: Record<string, AgentStepTrace> = {};
@@ -68,11 +71,9 @@ export function WarRoomView({
 
   const activeStep = stepByNode[selectedNodeId] || incident?.agent_trace[incident.agent_trace.length - 1] || null;
 
-  // Sparkline points for target service (or api-gateway when healthy)
   const sparkService = incident?.primary_service || 'checkout-service';
   const sparkPoints = useMemo(() => {
-    const filtered = liveSeries.filter((p) => p.service === sparkService);
-    return filtered.slice(-36);
+    return liveSeries.filter((p) => p.service === sparkService).slice(-36);
   }, [liveSeries, sparkService]);
 
   const sparkSvg = useMemo(() => {
@@ -82,13 +83,13 @@ export function WarRoomView({
     const maxLat = Math.max(120, ...sparkPoints.map((p) => p.latency_ms));
     const pts = sparkPoints.map((p, i) => {
       const x = (i / (sparkPoints.length - 1)) * (w - 20) + 10;
-      const y = h - 14 - ((p.latency_ms / maxLat) * (h - 28));
+      const y = h - 14 - (p.latency_ms / maxLat) * (h - 28);
       return { x, y, p };
     });
     const pathD = pts.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(' ');
     const areaD = `${pathD} L ${pts[pts.length - 1].x.toFixed(1)} ${h - 14} L ${pts[0].x.toFixed(1)} ${h - 14} Z`;
     const hasAnomaly = sparkPoints.some((p) => p.is_anomaly);
-    return { pts, pathD, areaD, w, h, maxLat, hasAnomaly };
+    return { pts, pathD, areaD, w, h, hasAnomaly };
   }, [sparkPoints]);
 
   const serviceNodes = useMemo(
@@ -101,13 +102,15 @@ export function WarRoomView({
     return (graph?.edges || []).filter((e) => ids.has(e.source) && ids.has(e.target));
   }, [graph, serviceNodes]);
 
+  const codeFindings = incident?.code_findings || {};
+  const critic = incident?.critic_report;
+
   return (
     <div>
-      {/* Incident selector strip when incidents exist */}
       {incidents.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>INCIDENTS:</span>
-          {incidents.slice(0, 5).map((inc) => (
+          {incidents.slice(0, 6).map((inc) => (
             <button
               key={inc.id}
               onClick={() => onSelectIncident(inc)}
@@ -129,9 +132,15 @@ export function WarRoomView({
         <div className="panel-header">
           <div className="panel-title">
             <Activity size={16} color="var(--cyan)" />
-            <span>Autonomous Multi-Agent Pipeline (SSE Live Trace)</span>
+            <span>Autonomous Multi-Agent Pipeline + Critic Verifier (SSE Live)</span>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            {critic && (
+              <span className={`badge ${critic.passed ? 'emerald' : 'amber'}`}>
+                <ShieldCheck size={12} />
+                Critic {critic.passed ? 'PASS' : 'RETRY'} ({critic.attempts || 1}x)
+              </span>
+            )}
             {incident?.mttd_seconds != null && (
               <span className="badge cyan">MTTD: {incident.mttd_seconds}s</span>
             )}
@@ -144,7 +153,7 @@ export function WarRoomView({
           </div>
         </div>
 
-        <svg viewBox="0 0 950 172" style={{ width: '100%', height: 158, display: 'block' }}>
+        <svg viewBox="0 0 965 172" style={{ width: '100%', height: 158, display: 'block' }}>
           <defs>
             <marker id="arrowCyan" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
               <path d="M0,0 L6,3 L0,6 Z" fill="#06B6D4" />
@@ -160,7 +169,8 @@ export function WarRoomView({
             ['graphrag_context', 'code_archaeologist'],
             ['telemetry_detective', 'mitigation_strategist'],
             ['code_archaeologist', 'mitigation_strategist'],
-            ['mitigation_strategist', 'guardrail_gate'],
+            ['mitigation_strategist', 'critic_verifier'],
+            ['critic_verifier', 'guardrail_gate'],
             ['guardrail_gate', 'healed'],
           ].map(([fromId, toId]) => {
             const a = PIPELINE_NODES.find((n) => n.id === fromId)!;
@@ -169,9 +179,9 @@ export function WarRoomView({
             return (
               <line
                 key={`${fromId}-${toId}`}
-                x1={a.x + 56}
+                x1={a.x + 52}
                 y1={a.y}
-                x2={b.x - 58}
+                x2={b.x - 54}
                 y2={b.y}
                 stroke={active ? '#06B6D4' : '#334155'}
                 strokeWidth={active ? 2.2 : 1.5}
@@ -187,7 +197,7 @@ export function WarRoomView({
             let stroke = '#334155';
             let fill = '#0D131F';
             let textCol = '#94A3B8';
-            if (step?.status === 'completed') {
+            if (step?.status === 'completed' || step?.status === 'retried') {
               stroke = node.id === 'healed' ? '#10B981' : '#06B6D4';
               fill = node.id === 'healed' ? 'rgba(16,185,129,0.14)' : 'rgba(6,182,212,0.12)';
               textCol = '#E2E8F0';
@@ -199,12 +209,12 @@ export function WarRoomView({
             return (
               <g
                 key={node.id}
-                transform={`translate(${node.x - 56}, ${node.y - 24})`}
+                transform={`translate(${node.x - 52}, ${node.y - 24})`}
                 style={{ cursor: 'pointer' }}
                 onClick={() => setSelectedNodeId(node.id)}
               >
                 <rect
-                  width={112}
+                  width={104}
                   height={48}
                   rx={10}
                   fill={fill}
@@ -212,7 +222,7 @@ export function WarRoomView({
                   strokeWidth={isSelected ? 2 : 1.5}
                 />
                 <text
-                  x={56}
+                  x={52}
                   y={21}
                   textAnchor="middle"
                   fill={textCol}
@@ -223,11 +233,11 @@ export function WarRoomView({
                   {node.label}
                 </text>
                 <text
-                  x={56}
+                  x={52}
                   y={37}
                   textAnchor="middle"
                   fill={step ? stroke : '#64748B'}
-                  fontSize="10"
+                  fontSize="9.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
                   {step ? `${step.latency_ms}ms • ${step.model_tier}` : 'idle'}
@@ -271,7 +281,6 @@ export function WarRoomView({
 
       {/* Main 2-column grid */}
       <div className="grid-warroom">
-        {/* Left Column: Sparkline + Log Clusters + GraphRAG Blast Radius */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div className="panel">
             <div className="panel-header">
@@ -374,17 +383,16 @@ export function WarRoomView({
                 const dst = SERVICE_LAYOUT[e.target];
                 if (!src || !dst) return null;
                 return (
-                  <g key={idx}>
-                    <line
-                      x1={src.x}
-                      y1={src.y}
-                      x2={dst.x}
-                      y2={dst.y}
-                      stroke={e.in_blast_radius ? '#F59E0B' : '#334155'}
-                      strokeWidth={e.in_blast_radius ? 2.2 : 1.3}
-                      strokeDasharray={e.in_blast_radius ? undefined : '4 3'}
-                    />
-                  </g>
+                  <line
+                    key={idx}
+                    x1={src.x}
+                    y1={src.y}
+                    x2={dst.x}
+                    y2={dst.y}
+                    stroke={e.in_blast_radius ? '#F59E0B' : '#334155'}
+                    strokeWidth={e.in_blast_radius ? 2.2 : 1.3}
+                    strokeDasharray={e.in_blast_radius ? undefined : '4 3'}
+                  />
                 );
               })}
 
@@ -439,12 +447,12 @@ export function WarRoomView({
           </div>
         </div>
 
-        {/* Right Column: Root-Cause & Fix Diff Approval Card */}
+        {/* Right Column: AST Root-Cause, Critic & HITL Patch Card */}
         <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="panel-header" style={{ marginBottom: 0 }}>
             <div className="panel-title">
               <FileDiff size={16} color="var(--cyan)" />
-              <span>Root-Cause Diagnosis & HITL Patch Gate</span>
+              <span>AST Diagnosis, Critic & HITL Patch Gate</span>
             </div>
             {incident?.mitigation && (
               <span className="badge cyan">
@@ -459,7 +467,7 @@ export function WarRoomView({
               <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 6 }}>War-Room Ready</div>
               <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
                 Select a chaos fault in the top command bar and click <strong>Inject Fault</strong> to stream
-                anomaly detection, 2-hop GraphRAG retrieval, parallel agent diagnosis, and guardrail gating.
+                anomaly ML, 2-hop GraphRAG, Python AST inspection, Critic safety verification, and HITL gating.
               </div>
             </div>
           ) : (
@@ -470,6 +478,34 @@ export function WarRoomView({
                   {incident.mitigation?.root_cause_summary || 'Agents investigating...'}
                 </p>
               </div>
+
+              {/* AST Localization Badge Strip */}
+              {Boolean(codeFindings.function_name) && (
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(6, 182, 212, 0.07)',
+                    border: '1px solid rgba(6, 182, 212, 0.25)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <Code2 size={14} color="var(--cyan)" />
+                  <span className="mono" style={{ fontSize: 11, color: '#e2e8f0' }}>
+                    {String(codeFindings.file_path)}:{String(codeFindings.start_line || '')}–
+                    {String(codeFindings.end_line || '')} ({String(codeFindings.function_name)})
+                  </span>
+                  {Array.isArray(codeFindings.ast_patterns) &&
+                    (codeFindings.ast_patterns as string[]).map((pat) => (
+                      <span key={pat} className="badge amber">
+                        AST: {pat}
+                      </span>
+                    ))}
+                </div>
+              )}
 
               {/* Citations */}
               {incident.mitigation && incident.mitigation.citations.length > 0 && (
@@ -500,11 +536,12 @@ export function WarRoomView({
                   </div>
                   <div className="diff-box">
                     {incident.mitigation.fix_diff.split('\n').map((line, i) => {
-                      const cls = line.startsWith('+') && !line.startsWith('+++')
-                        ? 'diff-line-add'
-                        : line.startsWith('-') && !line.startsWith('---')
-                        ? 'diff-line-del'
-                        : 'diff-line-ctx';
+                      const cls =
+                        line.startsWith('+') && !line.startsWith('+++')
+                          ? 'diff-line-add'
+                          : line.startsWith('-') && !line.startsWith('---')
+                          ? 'diff-line-del'
+                          : 'diff-line-ctx';
                       return (
                         <span key={i} className={cls}>
                           {line || ' '}
@@ -565,7 +602,7 @@ export function WarRoomView({
                       <CheckCircle2 size={18} color="var(--emerald)" />
                       <div>
                         <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--emerald)' }}>
-                          Incident Healed & Self-Learned
+                          Incident Healed & Live Sandbox Patched
                         </div>
                         <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                           Stored {incident.learned_postmortem_id} into GraphRAG memory

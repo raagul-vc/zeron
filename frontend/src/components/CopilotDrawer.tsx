@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bot, Mic, MicOff, Send, X } from 'lucide-react';
+import { Bot, Database, Mic, MicOff, Send, X } from 'lucide-react';
 import { api } from '../api';
 import type { CopilotAskResponse } from '../types';
 
@@ -11,9 +11,9 @@ interface Props {
 }
 
 const QUICK_CHIPS = [
-  'What is the active root cause and blast radius?',
+  'Which service has the highest p95 latency?',
+  'Compare errors before vs after healing',
   'Which recent git commit broke checkout-service?',
-  'Show live telemetry anomalies and rollback command',
 ];
 
 export function CopilotDrawer({ open, onClose, incidentId, prefillQuery }: Props) {
@@ -62,7 +62,7 @@ export function CopilotDrawer({ open, onClose, incidentId, prefillQuery }: Props
     };
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRec) {
-      const fallback = 'Summarize active telemetry anomalies and GraphRAG citations';
+      const fallback = 'Which service has the highest p95 latency?';
       setQuery(fallback);
       void submitQuery(fallback);
       return;
@@ -135,7 +135,7 @@ export function CopilotDrawer({ open, onClose, incidentId, prefillQuery }: Props
       <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
         {history.length === 0 && (
           <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            Grounded in live SQL telemetry + Hybrid GraphRAG. Ask any incident question or click a quick chip above.
+            Grounded in Read-Only SQL Telemetry Inspector + Hybrid GraphRAG RRF. Ask any incident question or click a quick chip above.
           </div>
         )}
 
@@ -152,11 +152,33 @@ export function CopilotDrawer({ open, onClose, incidentId, prefillQuery }: Props
               {item.answer}
             </div>
 
+            {item.sql_query_used && (
+              <div
+                className="mono"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 8px',
+                  borderRadius: 6,
+                  background: '#04070d',
+                  border: '1px solid var(--border-slate)',
+                  fontSize: 10,
+                  color: '#94a3b8',
+                  marginBottom: 8,
+                  overflowX: 'auto',
+                }}
+              >
+                <Database size={11} color="var(--cyan)" />
+                <span>{item.sql_query_used}</span>
+              </div>
+            )}
+
             {item.citations.length > 0 && (
               <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 10 }}>
                 {item.citations.map((c) => (
                   <span key={c.citation_id} className="badge cyan" title={c.snippet}>
-                    {c.citation_id} (hop {c.hop_distance === 99 ? '∞' : c.hop_distance})
+                    {c.citation_id} (rrf {(c.rrf_score ?? c.score).toFixed(3)})
                   </span>
                 ))}
               </div>
@@ -167,21 +189,17 @@ export function CopilotDrawer({ open, onClose, incidentId, prefillQuery }: Props
                 <table className="table-compact">
                   <thead>
                     <tr>
-                      <th>Service</th>
-                      <th>Latency</th>
-                      <th>Err %</th>
-                      <th>Z</th>
+                      {Object.keys(item.telemetry_table[0]).slice(0, 4).map((col) => (
+                        <th key={col}>{col}</th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
                     {item.telemetry_table.slice(0, 4).map((row, rIdx) => (
                       <tr key={rIdx}>
-                        <td>{String(row.service)}</td>
-                        <td>{String(row.latency_ms)}ms</td>
-                        <td>{(Number(row.error_rate) * 100).toFixed(1)}%</td>
-                        <td style={{ color: row.is_anomaly ? 'var(--crimson)' : 'var(--emerald)' }}>
-                          {String(row.z_score)}
-                        </td>
+                        {Object.keys(item.telemetry_table[0]).slice(0, 4).map((col) => (
+                          <td key={col}>{String(row[col])}</td>
+                        ))}
                       </tr>
                     ))}
                   </tbody>
