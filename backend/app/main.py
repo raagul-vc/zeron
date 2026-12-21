@@ -125,11 +125,7 @@ def create_app(
             "graph_nodes": rt.graphrag.graph.number_of_nodes(),
             "graph_edges": rt.graphrag.graph.number_of_edges(),
             "sandbox_probes": get_sandbox_probe_snapshot(),
-            "llm_mode": (
-                "live"
-                if (rt.settings.openai_api_key or rt.settings.anthropic_api_key)
-                else "deterministic_offline"
-            ),
+            "llm_mode": rt.settings.llm_mode,
         }
 
     @app.get("/api/telemetry/live")

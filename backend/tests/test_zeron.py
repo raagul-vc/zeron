@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import importlib.util
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.agents import ModelRouter
 from backend.app.agents.ast_archaeologist import inspect_service_ast
 from backend.app.agents.critic import CriticVerifier
 from backend.app.config import Settings
@@ -271,3 +275,144 @@ def test_sandbox_pool_leak_circuit_breaker_and_readonly_sql_guard(isolated_setti
     ]:
         with pytest.raises(ValueError):
             db.execute_readonly_sql(unsafe_sql)
+
+
+# ---------------------------------------------------------------------------
+# Local / Colab / Ollama OpenAI-compatible routing
+# ---------------------------------------------------------------------------
+def _local_settings(base: Settings, url: str = "http://colab.test/v1") -> Settings:
+    return dataclasses.replace(
+        base,
+        local_llm_base_url=url,
+        local_llm_api_key="colab-secret",
+        local_fast_model="zeron-sre-fast",
+        local_reasoning_model="zeron-sre-reasoning",
+    )
+
+
+def _ollama_ok_transport(seen: list[httpx.Request]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        body = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": f"[{body['model']}] triage ok"}}]},
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def test_model_router_routes_to_local_llm_base_url_with_zero_cost(isolated_settings: Settings):
+    settings = _local_settings(isolated_settings)
+    assert settings.llm_mode == "local_ollama"
+    db = Database(settings.db_path)
+    seen: list[httpx.Request] = []
+    router = ModelRouter(db=db, settings=settings, http_transport=_ollama_ok_transport(seen))
+
+    fast = asyncio.run(router.execute("telemetry_detective", "fast", "triage logs", lambda: {"fb": True}))
+    reason = asyncio.run(router.execute("code_archaeologist", "reasoning", "find root cause", lambda: {"fb": True}))
+
+    assert [str(r.url) for r in seen] == ["http://colab.test/v1/chat/completions"] * 2
+    assert seen[0].headers["authorization"] == "Bearer colab-secret"
+    assert [json.loads(r.content)["model"] for r in seen] == ["zeron-sre-fast", "zeron-sre-reasoning"]
+
+    assert fast["used_live"] is True and fast["used_local"] is True
+    assert fast["content"] == "[zeron-sre-fast] triage ok"
+    assert fast["model_name"] == "zeron-sre-fast"
+    assert reason["model_name"] == "zeron-sre-reasoning"
+    assert fast["cost_usd"] == 0.0 and reason["cost_usd"] == 0.0
+
+    spans = db.get_llmops_spans()
+    assert len(spans) == 2
+    assert all(sp.cost_usd == 0.0 and sp.reasoning_baseline_cost_usd > 0 for sp in spans)
+
+
+def test_local_llm_pipeline_reports_savings_and_health_mode(isolated_settings: Settings):
+    settings = _local_settings(isolated_settings)
+    app = create_app(settings=settings, start_telemetry_loop=False, mutate_sandbox_files=False)
+    seen: list[httpx.Request] = []
+    with TestClient(app) as c:
+        app.state.rt.router._transport = _ollama_ok_transport(seen)
+        assert c.get("/api/health").json()["llm_mode"] == "local_ollama"
+
+        inj = c.post("/api/chaos/inject", json={"scenario": "bad_commit", "auto_investigate": True}).json()
+        inc = c.get(f"/api/incidents/{inj['incident_id']}").json()
+        assert inc["status"] == "awaiting_approval"
+        assert inc["critic_report"]["passed"] is True
+        assert len(seen) >= 4
+
+        ops = c.get("/api/llmops/metrics").json()
+        assert ops["total_spans"] >= 4
+        assert ops["model_router_savings_pct"] == pytest.approx(100.0)
+
+
+def test_model_router_falls_back_when_local_llm_unreachable(isolated_settings: Settings):
+    settings = _local_settings(isolated_settings, url="http://127.0.0.1:9/v1")
+    db = Database(settings.db_path)
+    attempts: list[httpx.Request] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        attempts.append(request)
+        raise httpx.ConnectError("connection refused", request=request)
+
+    router = ModelRouter(db=db, settings=settings, http_transport=httpx.MockTransport(refuse))
+    res = asyncio.run(router.execute("telemetry_detective", "fast", "triage", lambda: {"summary": "deterministic"}))
+    assert res["content"] == {"summary": "deterministic"}
+    assert res["used_live"] is False and res["used_local"] is False
+    assert res["model_name"] == "zeron-fast-tier"
+
+    # Cooldown: a second call right away skips the dead endpoint instead of stalling again.
+    res2 = asyncio.run(router.execute("code_archaeologist", "reasoning", "rca", lambda: {"summary": "det"}))
+    assert res2["model_name"] == "zeron-reasoning-tier"
+    assert len(attempts) == 1
+
+    # Unconfigured -> deterministic_offline health mode
+    offline = dataclasses.replace(settings, local_llm_base_url="")
+    assert offline.llm_mode == "deterministic_offline"
+
+
+# ---------------------------------------------------------------------------
+# SRE fine-tuning dataset exporter
+# ---------------------------------------------------------------------------
+def _load_exporter():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "export_sre_dataset.py"
+    spec = importlib.util.spec_from_file_location("zeron_export_sre_dataset", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_export_sre_dataset_writes_valid_chat_jsonl(tmp_path: Path):
+    exporter = _load_exporter()
+    out = tmp_path / "zeron_sre_train.jsonl"
+    summary = exporter.export_dataset(out, variants=2, seed=1)
+
+    lines = out.read_text(encoding="utf-8").splitlines()
+    assert summary["count"] == len(lines) > 0
+    records = [json.loads(line) for line in lines]
+    for rec in records:
+        roles = [m["role"] for m in rec["messages"]]
+        assert roles == ["system", "user", "assistant"]
+        assert all(isinstance(m["content"], str) and m["content"].strip() for m in rec["messages"])
+        json.loads(rec["messages"][2]["content"])  # assistant target is valid JSON
+
+    tasks = {r["metadata"]["task"] for r in records}
+    assert {"log_triage", "anomaly_classification", "root_cause", "critic_review"} <= tasks
+    assert {r["metadata"]["tier"] for r in records} == {"fast", "reasoning"}
+
+    rca = next(r for r in records if r["metadata"]["task"] == "root_cause" and r["metadata"]["scenario"] == "bad_commit")
+    rca_answer = json.loads(rca["messages"][2]["content"])
+    assert rca_answer["function_name"] == "hydrate_cart_items"
+    assert rca_answer["fix_diff"].startswith("--- a/sandbox/services/checkout_service.py")
+    assert "commit:9a4f" in rca_answer["citations"]
+
+    critic = {
+        r["metadata"]["case"]: json.loads(r["messages"][2]["content"])
+        for r in records
+        if r["metadata"]["task"] == "critic_review" and r["metadata"]["scenario"] == "bad_commit"
+    }
+    assert critic["safe_reference_fix"]["passed"] is True
+    for unsafe in ("eval_injection", "os_system_shell", "drop_table", "missing_timeout"):
+        assert critic[unsafe]["passed"] is False
+        assert critic[unsafe]["decision"] == "reject_and_retry"

@@ -76,11 +76,32 @@ class SSEEventBus:
 
 
 class ModelRouter:
-    """Fast-vs-Reasoning Model Router with live OpenAI/Anthropic support & deterministic fallback."""
+    """
+    Fast-vs-Reasoning Model Router.
 
-    def __init__(self, db: Database, settings: Settings) -> None:
+    Priority: local/Colab/Ollama OpenAI-compatible endpoint (LOCAL_LLM_BASE_URL)
+    -> cloud Anthropic/OpenAI keys -> deterministic offline engine.
+    """
+
+    LOCAL_TIMEOUT_SECONDS = 60.0
+    LOCAL_COOLDOWN_SECONDS = 30.0
+
+    def __init__(
+        self,
+        db: Database,
+        settings: Settings,
+        http_transport: Optional[httpx.AsyncBaseTransport] = None,
+    ) -> None:
         self.db = db
         self.settings = settings
+        # Injectable transport (tests use httpx.MockTransport); None -> real network.
+        self._transport = http_transport
+        # After a failed local call, skip the local endpoint briefly so an offline
+        # Ollama / expired Colab tunnel doesn't stall every agent node.
+        self._local_unavailable_until = 0.0
+
+    def _client(self, timeout: float) -> httpx.AsyncClient:
+        return httpx.AsyncClient(timeout=timeout, transport=self._transport)
 
     @staticmethod
     def _tokens(text: str) -> int:
@@ -103,28 +124,29 @@ class ModelRouter:
         t0 = time.perf_counter()
         tr_id = trace_id or f"tr-{uuid.uuid4().hex[:10]}"
         used_live = False
+        used_local = False
         result: Any = None
         model_name = "zeron-fast-tier" if tier == "fast" else "zeron-reasoning-tier"
 
         with _TRACER.start_as_current_span(f"zeron.{agent_node}") as span:
-            if tier == "fast" and self.settings.openai_api_key:
-                model_name = self.settings.fast_tier_model
-                live = await self._call_openai(model_name, prompt)
+            if self.settings.local_llm_base_url and time.monotonic() >= self._local_unavailable_until:
+                local_model = (
+                    self.settings.local_fast_model if tier == "fast" else self.settings.local_reasoning_model
+                )
+                live = await self._call_local(local_model, prompt)
+                if live:
+                    used_live = used_local = True
+                    result = live
+                    model_name = local_model
+                else:
+                    self._local_unavailable_until = time.monotonic() + self.LOCAL_COOLDOWN_SECONDS
+
+            if result is None:
+                cloud_model, live = await self._call_cloud(tier, prompt)
                 if live:
                     used_live = True
                     result = live
-            elif tier == "reasoning" and self.settings.anthropic_api_key:
-                model_name = self.settings.reasoning_tier_model
-                live = await self._call_anthropic(model_name, prompt)
-                if live:
-                    used_live = True
-                    result = live
-            elif tier == "reasoning" and self.settings.openai_api_key:
-                model_name = self.settings.openai_reasoning_model
-                live = await self._call_openai(model_name, prompt)
-                if live:
-                    used_live = True
-                    result = live
+                    model_name = cloud_model
 
             if result is None:
                 result = fallback_fn()
@@ -137,10 +159,13 @@ class ModelRouter:
             )
             tin = self._tokens(prompt)
             tout = self._tokens(result if isinstance(result, str) else json.dumps(result, default=str))
-            cost = self._cost(model_name, tin, tout)
+            # Self-hosted local/Colab models incur no per-token API cost; baseline is still
+            # priced so model_router_savings_pct reflects the savings.
+            cost = 0.0 if used_local else self._cost(model_name, tin, tout)
             baseline_cost = self._cost(self.settings.reasoning_tier_model, tin, tout)
             span.set_attribute("zeron.tier", tier)
             span.set_attribute("zeron.model", model_name)
+            span.set_attribute("zeron.local", used_local)
 
         self.db.insert_llmops_span(
             LLMOpsSpan(
@@ -168,11 +193,50 @@ class ModelRouter:
             "tokens_out": tout,
             "cost_usd": cost,
             "used_live": used_live,
+            "used_local": used_local,
         }
+
+    async def _call_cloud(self, tier: str, prompt: str) -> tuple[str, Optional[str]]:
+        """Cloud tier routing: fast -> OpenAI; reasoning -> Anthropic, else OpenAI."""
+        if tier == "fast" and self.settings.openai_api_key:
+            model = self.settings.fast_tier_model
+            return model, await self._call_openai(model, prompt)
+        if tier == "reasoning" and self.settings.anthropic_api_key:
+            model = self.settings.reasoning_tier_model
+            return model, await self._call_anthropic(model, prompt)
+        if tier == "reasoning" and self.settings.openai_api_key:
+            model = self.settings.openai_reasoning_model
+            return model, await self._call_openai(model, prompt)
+        return "", None
+
+    async def _call_local(self, model: str, prompt: str) -> Optional[str]:
+        """Call an OpenAI-compatible /chat/completions endpoint (Ollama, vLLM, Colab tunnel)."""
+        url = f"{self.settings.local_llm_base_url.rstrip('/')}/chat/completions"
+        try:
+            async with self._client(self.LOCAL_TIMEOUT_SECONDS) as client:
+                r = await client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {self.settings.local_llm_api_key or 'ollama'}"},
+                    json={
+                        "model": model,
+                        "temperature": 0.1,
+                        "stream": False,
+                        "messages": [
+                            {"role": "system", "content": "You are ZERON, an autonomous SRE AI agent."},
+                            {"role": "user", "content": prompt},
+                        ],
+                    },
+                )
+                if r.status_code == 200:
+                    content = r.json()["choices"][0]["message"]["content"]
+                    return content if isinstance(content, str) and content.strip() else None
+        except Exception:
+            return None
+        return None
 
     async def _call_openai(self, model: str, prompt: str) -> Optional[str]:
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with self._client(15.0) as client:
                 r = await client.post(
                     "https://api.openai.com/v1/chat/completions",
                     headers={"Authorization": f"Bearer {self.settings.openai_api_key}"},
@@ -193,7 +257,7 @@ class ModelRouter:
 
     async def _call_anthropic(self, model: str, prompt: str) -> Optional[str]:
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with self._client(15.0) as client:
                 r = await client.post(
                     "https://api.anthropic.com/v1/messages",
                     headers={

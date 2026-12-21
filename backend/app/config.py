@@ -39,6 +39,19 @@ class Settings:
     frontend_dist_dir: Path
     telemetry_interval_seconds: float
     anomaly_z_threshold: float
+    # Local / Colab / Ollama OpenAI-compatible endpoint (optional; takes priority over cloud keys)
+    local_llm_base_url: str = ""
+    local_llm_api_key: str = "ollama"
+    local_fast_model: str = "zeron-sre-fast"
+    local_reasoning_model: str = "zeron-sre-reasoning"
+
+    @property
+    def llm_mode(self) -> str:
+        if self.local_llm_base_url:
+            return "local_ollama"
+        if self.openai_api_key or self.anthropic_api_key:
+            return "live"
+        return "deterministic_offline"
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -63,6 +76,10 @@ def get_settings() -> Settings:
         ),
         telemetry_interval_seconds=float(os.getenv("TELEMETRY_INTERVAL_SECONDS", "2.0")),
         anomaly_z_threshold=float(os.getenv("ANOMALY_Z_THRESHOLD", "2.7")),
+        local_llm_base_url=os.getenv("LOCAL_LLM_BASE_URL", "").strip().rstrip("/"),
+        local_llm_api_key=os.getenv("LOCAL_LLM_API_KEY", "ollama") or "ollama",
+        local_fast_model=os.getenv("LOCAL_FAST_MODEL", "zeron-sre-fast") or "zeron-sre-fast",
+        local_reasoning_model=os.getenv("LOCAL_REASONING_MODEL", "zeron-sre-reasoning") or "zeron-sre-reasoning",
     )
     s.ensure_dirs()
     return s

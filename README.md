@@ -59,6 +59,32 @@ pip install -r backend/requirements.txt && uvicorn backend.app.main:app --host 1
 - **Health Check:** http://127.0.0.1:8000/api/health
 - **Docker Compose:** `docker compose up --build`
 
+## Using a Custom Colab / Ollama Fine-Tuned Model
+
+ZERON can route agent calls to your own fine-tuned SRE model (for example Qwen2.5-Coder-3B or Llama-3.2-3B) through any OpenAI-compatible `/v1` endpoint, such as Ollama, vLLM, or a Colab ngrok tunnel.
+
+**1. Export the training dataset.** The exporter builds it from the chaos scenarios, GraphRAG commits, postmortems and runbooks, real AST findings, and real Critic Verifier verdicts:
+
+```bash
+python scripts/export_sre_dataset.py            # -> data/zeron_sre_train.jsonl
+python scripts/export_sre_dataset.py --variants 12 --seed 42 --output data/custom.jsonl
+```
+
+Each line is `{"messages": [system, user, assistant], "metadata": {task, tier, scenario}}`. The tasks are `log_triage` and `anomaly_classification` (fast tier), and `root_cause` and `critic_review` (reasoning tier). In every record the assistant turn is a JSON object.
+
+**2. Fine-tune on Colab, then serve the model** (for example `ollama create zeron-sre-fast -f Modelfile`, or vLLM behind ngrok).
+
+**3. Point ZERON at it** in `.env`:
+
+```bash
+LOCAL_LLM_BASE_URL=http://127.0.0.1:11434/v1      # or https://<id>.ngrok-free.app/v1
+LOCAL_LLM_API_KEY=ollama
+LOCAL_FAST_MODEL=zeron-sre-fast
+LOCAL_REASONING_MODEL=zeron-sre-reasoning
+```
+
+Routing priority is `LOCAL_LLM_BASE_URL`, then `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`, then the deterministic offline engine. If the local endpoint can't be reached, ZERON falls back right away and skips the endpoint for 30s. Local calls are recorded at `$0.00` but still priced against the reasoning-tier baseline, so `model_router_savings_pct` in `GET /api/llmops/metrics` shows the savings. `GET /api/health` reports `llm_mode` as `local_ollama`, `live`, or `deterministic_offline`.
+
 ## API Routes
 
 | Method | Endpoint | Description |
