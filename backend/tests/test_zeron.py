@@ -450,7 +450,20 @@ def test_export_sre_dataset_writes_valid_chat_jsonl(tmp_path: Path):
         json.loads(rec["messages"][2]["content"])  # assistant target is valid JSON
 
     tasks = {r["metadata"]["task"] for r in records}
-    assert {"log_triage", "anomaly_classification", "root_cause", "critic_review"} <= tasks
+    assert {
+        "log_triage",
+        "anomaly_classification",
+        "root_cause",
+        "critic_review",
+        "runtime_telemetry",
+        "runtime_code_archaeologist",
+        "runtime_mitigation",
+    } <= tasks
+    # Runtime records use the orchestrator's exact prompt builders
+    rt_tel = next(r for r in records if r["metadata"]["task"] == "runtime_telemetry")
+    assert rt_tel["messages"][1]["content"].startswith("Triage telemetry for ")
+    rt_code = next(r for r in records if r["metadata"]["task"] == "runtime_code_archaeologist")
+    assert rt_code["messages"][1]["content"].startswith("Correlate AST findings")
     assert {r["metadata"]["tier"] for r in records} == {"fast", "reasoning"}
 
     rca = next(r for r in records if r["metadata"]["task"] == "root_cause" and r["metadata"]["scenario"] == "bad_commit")
@@ -468,3 +481,30 @@ def test_export_sre_dataset_writes_valid_chat_jsonl(tmp_path: Path):
     for unsafe in ("eval_injection", "os_system_shell", "drop_table", "missing_timeout"):
         assert critic[unsafe]["passed"] is False
         assert critic[unsafe]["decision"] == "reject_and_retry"
+
+
+
+def test_check_local_llm_script_reports_ready_and_unreachable():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "check_local_llm.py"
+    spec = importlib.util.spec_from_file_location("zeron_check_local_llm", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    models = {"fast": "zeron-sre-fast", "reasoning": "zeron-sre-reasoning"}
+
+    def ok(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": m} for m in models.values()]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"passed": false}'}}]})
+
+    report = mod.check_endpoint("http://colab.test/v1/", "k", models, transport=httpx.MockTransport(ok))
+    assert report["ok"] is True
+    assert report["models_listed"] == ["zeron-sre-fast", "zeron-sre-reasoning"]
+    assert all(t["json_reply"] for t in report["tiers"].values())
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    bad = mod.check_endpoint("http://127.0.0.1:9/v1", "k", models, transport=httpx.MockTransport(down))
+    assert bad["ok"] is False
+    assert "ConnectError" in bad["tiers"]["fast"]["error"]

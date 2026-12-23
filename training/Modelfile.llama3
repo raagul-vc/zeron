@@ -1,0 +1,20 @@
+# Ollama Modelfile for a ZERON fine-tune of Llama-3.2-3B-Instruct.
+# Put the GGUF exported by training/zeron_sre_finetune.ipynb next to this file, then:
+#   ollama create zeron-sre-fast      -f Modelfile.llama3
+#   ollama create zeron-sre-reasoning -f Modelfile.llama3
+FROM ./zeron-sre.Q4_K_M.gguf
+
+TEMPLATE """{{- range .Messages }}<|start_header_id|>{{ .Role }}<|end_header_id|>
+
+{{ .Content }}<|eot_id|>
+{{- end }}<|start_header_id|>assistant<|end_header_id|>
+
+"""
+
+SYSTEM """You are ZERON, an autonomous SRE AI agent. Respond with a single JSON object only."""
+
+PARAMETER temperature 0.1
+PARAMETER num_ctx 4096
+PARAMETER stop "<|start_header_id|>"
+PARAMETER stop "<|end_header_id|>"
+PARAMETER stop "<|eot_id|>"

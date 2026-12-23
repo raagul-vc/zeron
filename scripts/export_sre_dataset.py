@@ -5,11 +5,13 @@ Output is OpenAI / ShareGPT-style chat JSONL, one record per line:
     {"messages": [{"role": "system", ...}, {"role": "user", ...}, {"role": "assistant", ...}],
      "metadata": {"task": ..., "tier": ..., "scenario": ...}}
 
-Three task families are generated from the real platform sources:
+Task families generated from the real platform sources:
 
-* ``log_triage``      (fast tier)      - single-line log classification + multi-signal anomaly classification
-* ``root_cause``      (reasoning tier) - RCA + AST localization + unified ``fix_diff`` + grounded citations
-* ``critic_review``   (reasoning tier) - adversarial safety review; labels come from the real ``CriticVerifier``
+* ``log_triage`` / ``anomaly_classification`` (fast)  - log classification + multi-signal anomaly classification
+* ``root_cause``      (reasoning) - RCA + AST localization + unified ``fix_diff`` + grounded citations
+* ``critic_review``   (reasoning) - adversarial safety review; labels come from the real ``CriticVerifier``
+* ``runtime_*``       (both)      - the exact prompts the orchestrator sends at runtime
+  (``backend/app/agents/prompts.py``), so a fine-tuned model matches production traffic
 
 Usage:
     python scripts/export_sre_dataset.py [--output data/zeron_sre_train.jsonl] [--variants 6] [--seed 7]
@@ -31,28 +33,20 @@ if str(ROOT_DIR) not in sys.path:
 
 from backend.app.agents.ast_archaeologist import inspect_service_ast  # noqa: E402
 from backend.app.agents.critic import CriticVerifier  # noqa: E402
-from backend.app.anomaly import SCENARIO_SPECS, ScenarioSpec, normalize_log_template  # noqa: E402
+from backend.app.agents.prompts import (  # noqa: E402
+    SYSTEM_CRITIC,
+    SYSTEM_FAST,
+    SYSTEM_REASONING,
+    code_archaeologist_prompt,
+    critic_prompt,
+    mitigation_prompt,
+    telemetry_triage_prompt,
+)
+from backend.app.anomaly import SCENARIO_SPECS, SERVICES, ScenarioSpec, normalize_log_template  # noqa: E402
 from backend.app.graphrag import GIT_COMMITS, POSTMORTEMS, RUNBOOKS  # noqa: E402
 from backend.app.schemas import CitationItem, MitigationProposal  # noqa: E402
 
 DEFAULT_OUTPUT = ROOT_DIR / "data" / "zeron_sre_train.jsonl"
-
-SYSTEM_FAST = (
-    "You are ZERON-SRE (fast tier), an autonomous SRE triage agent. Classify logs and telemetry "
-    "into the correct service, severity and anomaly class. Respond with a single JSON object only."
-)
-SYSTEM_REASONING = (
-    "You are ZERON-SRE (reasoning tier), an autonomous SRE root-cause agent. Correlate telemetry, "
-    "AST code findings and retrieved GraphRAG context (commits, postmortems, runbooks). Cite only IDs "
-    "present in the provided context, propose a minimal safe unified diff with explicit timeouts, and "
-    "respond with a single JSON object only."
-)
-SYSTEM_CRITIC = (
-    "You are ZERON-SRE Critic Verifier, an adversarial safety reviewer. Reject patches that use "
-    "eval/exec, os.system, subprocess shell=True, destructive SQL (DROP/TRUNCATE/unbounded DELETE), "
-    "DB/HTTP calls without an explicit timeout, invalid Python syntax, or citations not present in the "
-    "retrieved context. Respond with a single JSON object only."
-)
 
 ANOMALY_CLASS = {
     "bad_commit": "n_plus_one_sql_regression",
@@ -296,13 +290,8 @@ def build_critic(spec: ScenarioSpec, critic: CriticVerifier) -> list[dict[str, A
             citations=cites,
         )
         verdict = critic.evaluate(prop, code, retrieved, telemetry_ids)
-        user = (
-            f"Review this mitigation for {spec.root_service} before the human approval gate.\n\n"
-            f"RETRIEVED CONTEXT IDS: {[c.citation_id for c in retrieved]}\n"
-            f"VERIFIED TELEMETRY IDS: {sorted(telemetry_ids)}\n"
-            f"PROPOSED CITATIONS: {cites}\n\n"
-            f"FIX DIFF:\n{diff}\n\nCANDIDATE PATCH CODE:\n```python\n{code}```\n\n"
-            "Return JSON with keys: passed, syntax_valid, safety_passed, citations_valid, issues, critique_feedback, decision."
+        user = critic_prompt(
+            spec.root_service, [c.citation_id for c in retrieved], sorted(telemetry_ids), cites, diff, code
         )
         answer = {
             "passed": verdict.passed,
@@ -320,6 +309,105 @@ def build_critic(spec: ScenarioSpec, critic: CriticVerifier) -> list[dict[str, A
 
 
 # ---------------------------------------------------------------------------
+# 4. Runtime-format records (exact orchestrator prompts)
+# ---------------------------------------------------------------------------
+_BASELINES = {svc["name"]: svc["baseline"] for svc in SERVICES}
+
+
+def _runtime_anomaly(spec: ScenarioSpec, rng: random.Random) -> dict[str, Any]:
+    base = _BASELINES.get(spec.root_service, {"latency_ms": 40.0, "error_rate": 0.003, "memory_mb": 300.0, "db_pool_pct": 20.0})
+    d = spec.metric_deltas[spec.root_service]
+    f = rng.uniform(0.85, 1.15)
+    return {
+        "anomalous_points": rng.randint(3, 14),
+        "max_z_score": round(rng.uniform(3.1, 9.5), 2),
+        "max_anomaly_score": round(rng.uniform(0.62, 0.98), 3),
+        "peak_latency_ms": round(base["latency_ms"] + d["latency_ms"] * f, 2),
+        "peak_error_rate": round(min(0.99, base["error_rate"] + d["error_rate"] * f), 4),
+        "peak_memory_mb": round(base["memory_mb"] + d["memory_mb"] * f, 2),
+        "peak_db_pool_pct": round(min(100.0, base["db_pool_pct"] + d["db_pool_pct"] * f), 2),
+    }
+
+
+def _runtime_clusters(spec: ScenarioSpec, rng: random.Random) -> list[dict[str, Any]]:
+    clusters = [
+        {
+            "cluster_id": f"log_cluster:LC-{i + 1:02d}",
+            "service": svc,
+            "severity": lvl,
+            "count": rng.randint(12, 480),
+            "template": normalize_log_template(_fill_log(t, rng)),
+        }
+        for i, (svc, lvl, t) in enumerate(spec.log_templates)
+    ]
+    clusters.sort(key=lambda c: -c["count"])
+    return clusters
+
+
+def build_runtime(spec: ScenarioSpec, rng: random.Random, variants: int) -> list[dict[str, Any]]:
+    scen = spec.scenario.value
+    commit = COMMITS[spec.commit_id]
+    ast_info = inspect_service_ast(spec.root_service, target_function=commit["function_name"])
+    others = [c for c in COMMITS if c != spec.commit_id]
+    records: list[dict[str, Any]] = []
+    for i in range(variants):
+        anomaly = _runtime_anomaly(spec, rng)
+        user = telemetry_triage_prompt(spec.root_service, anomaly, _runtime_clusters(spec, rng))
+        answer = {
+            "summary": (
+                f"{spec.root_service}: peak latency {anomaly['peak_latency_ms']}ms, error rate "
+                f"{anomaly['peak_error_rate']:.1%}, DB pool {anomaly['peak_db_pool_pct']}% "
+                f"(Z={anomaly['max_z_score']}) - {ANOMALY_CLASS[scen].replace('_', ' ')}."
+            ),
+            "anomaly_class": ANOMALY_CLASS[scen],
+            "severity": spec.severity.value,
+            "suspected_root_service": spec.root_service,
+        }
+        records.append(_record(SYSTEM_FAST, user, answer, "runtime_telemetry", "fast", scen))
+
+        if not ast_info.get("found"):
+            continue
+        ctx = _context_items(spec, include_distractor=rng.choice(others) if i % 2 else None)
+        rng.shuffle(ctx)
+        retrieved = [
+            {"id": c["id"], "type": c["type"], "title": c["title"],
+             "snippet": c.get("diff") or c.get("root_cause") or c.get("content") or c["title"]}
+            for c in ctx
+        ]
+        top_commit = next((c["id"] for c in ctx if c["type"] == "GitCommit"), spec.commit_id)
+        user = code_archaeologist_prompt(spec.root_service, ast_info, retrieved, top_commit)
+        impacted_others = ", ".join(s for s in spec.impacted_services if s != spec.root_service) or "downstream callers"
+        rca = ROOT_CAUSE_TEMPLATES[scen].format(
+            commit=spec.commit_id, fn=ast_info["function_name"], root=spec.root_service, others=impacted_others
+        )
+        answer = {
+            "summary": (
+                f"AST parsed `{ast_info['relative_path']}` L{ast_info['start_line']}-{ast_info['end_line']} "
+                f"(`{ast_info['function_name']}`, patterns={ast_info['ast_patterns']}), cross-linked with {spec.commit_id}."
+            ),
+            "root_cause_summary": rca,
+            "suspected_commit_id": spec.commit_id,
+            "fix_diff": commit["fix_diff"],
+            "candidate_patch_code": commit["candidate_patch_code"],
+        }
+        records.append(_record(SYSTEM_REASONING, user, answer, "runtime_code_archaeologist", "reasoning", scen))
+
+        cites = [spec.commit_id, spec.postmortem_id, spec.runbook_id, f"metric:{spec.root_service}:anomaly"]
+        feedback = "" if i % 2 == 0 else "Blocked unsafe dynamic execution `eval()` in patch.; Hallucinated or unretrieved citations detected: ['commit:hallucinated_9999']"
+        user = mitigation_prompt(1 if not feedback else 2, spec.root_service, spec.title, rca, cites, feedback)
+        answer = {
+            "root_cause_summary": (
+                f"{rca} Mitigate with `{spec.proposed_write_action}`; roll back via `{spec.rollback_command}`. "
+                f"Evidence: {', '.join(cites)}."
+                + (" Revised draft drops the unsafe eval() and cites only retrieved artifacts." if feedback else "")
+            ),
+            "confidence_score": 0.93 if not feedback else 0.9,
+        }
+        records.append(_record(SYSTEM_REASONING, user, answer, "runtime_mitigation", "reasoning", scen))
+    return records
+
+
+# ---------------------------------------------------------------------------
 def build_dataset(variants: int = 6, seed: int = 7) -> list[dict[str, Any]]:
     rng = random.Random(seed)
     critic = CriticVerifier()
@@ -328,6 +416,7 @@ def build_dataset(variants: int = 6, seed: int = 7) -> list[dict[str, Any]]:
         records += build_log_triage(spec, rng, variants)
         records += build_root_cause(spec, rng, variants)
         records += build_critic(spec, critic)
+        records += build_runtime(spec, rng, variants)
     return records
 
 
@@ -354,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = export_dataset(args.output, variants=max(1, args.variants), seed=args.seed)
     print(f"ZERON SRE dataset exported: {summary['count']} samples -> {summary['output_path']}")
     for task, n in sorted(summary["by_task"].items()):
-        print(f"  {task:<24} {n}")
+        print(f"  {task:<28} {n}")
     return 0
 
 

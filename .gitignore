@@ -35,3 +35,8 @@ frontend/dist/
 *.bak
 .DS_Store
 Thumbs.db
+
+# Fine-tuned model weights / training outputs
+*.gguf
+*.safetensors
+training/outputs/

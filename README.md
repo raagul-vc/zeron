@@ -72,7 +72,12 @@ python scripts/export_sre_dataset.py --variants 12 --seed 42 --output data/custo
 
 Each line is `{"messages": [system, user, assistant], "metadata": {task, tier, scenario}}`. The tasks are `log_triage` and `anomaly_classification` (fast tier), and `root_cause` and `critic_review` (reasoning tier). In every record the assistant turn is a JSON object.
 
-**2. Fine-tune on Colab, then serve the model** (for example `ollama create zeron-sre-fast -f Modelfile`, or vLLM behind ngrok).
+**2. Fine-tune on Colab.** Open [`training/zeron_sre_finetune.ipynb`](training/zeron_sre_finetune.ipynb) in Colab (T4 GPU), upload the JSONL, and run all cells. It trains a LoRA adapter with Unsloth (loss on assistant replies only), scores a held-out split for JSON validity and key-field accuracy, and exports a `Q4_K_M` GGUF. You can serve the model two ways:
+
+- **On your computer:** put the GGUF in `training/`, then run `ollama create zeron-sre-fast -f Modelfile.qwen` and the same command for `zeron-sre-reasoning`. Use [`Modelfile.llama3`](training/Modelfile.llama3) for Llama.
+- **From Colab:** the last cells start Ollama inside Colab plus a free Cloudflare tunnel, and print a `https://....trycloudflare.com/v1` URL. Anyone with that URL can use the model, so keep it private.
+
+The `runtime_*` records in the dataset are built with the same prompt functions the orchestrator uses ([`backend/app/agents/prompts.py`](backend/app/agents/prompts.py)), so the fine-tuned model sees the same prompts at runtime that it was trained on.
 
 **3. Point ZERON at it** in `.env`:
 
@@ -81,6 +86,12 @@ LOCAL_LLM_BASE_URL=http://127.0.0.1:11434/v1      # or https://<id>.ngrok-free.a
 LOCAL_LLM_API_KEY=ollama
 LOCAL_FAST_MODEL=zeron-sre-fast
 LOCAL_REASONING_MODEL=zeron-sre-reasoning
+```
+
+Check the endpoint before starting ZERON:
+
+```bash
+python scripts/check_local_llm.py      # [OK] fast / reasoning, latency, JSON-reply check
 ```
 
 When running under Docker Compose, use `LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1` to reach Ollama on the host. Compose reads your `.env` if one exists.

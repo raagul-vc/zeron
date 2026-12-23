@@ -1,0 +1,17 @@
+# Ollama Modelfile for a ZERON fine-tune of Qwen2.5-Coder (ChatML).
+# Put the GGUF exported by training/zeron_sre_finetune.ipynb next to this file, then:
+#   ollama create zeron-sre-fast      -f Modelfile.qwen
+#   ollama create zeron-sre-reasoning -f Modelfile.qwen
+FROM ./zeron-sre.Q4_K_M.gguf
+
+TEMPLATE """{{- range .Messages }}<|im_start|>{{ .Role }}
+{{ .Content }}<|im_end|>
+{{ end }}<|im_start|>assistant
+"""
+
+SYSTEM """You are ZERON, an autonomous SRE AI agent. Respond with a single JSON object only."""
+
+PARAMETER temperature 0.1
+PARAMETER num_ctx 4096
+PARAMETER stop "<|im_start|>"
+PARAMETER stop "<|im_end|>"

@@ -16,6 +16,16 @@ from opentelemetry import trace
 
 from backend.app.agents.ast_archaeologist import inspect_service_ast
 from backend.app.agents.critic import CriticVerdict, CriticVerifier
+from backend.app.agents.prompts import (
+    DEFAULT_SYSTEM,
+    SYSTEM_CRITIC,
+    SYSTEM_FAST,
+    SYSTEM_REASONING,
+    code_archaeologist_prompt,
+    critic_prompt,
+    mitigation_prompt,
+    telemetry_triage_prompt,
+)
 from backend.app.anomaly import SCENARIO_SPECS, TelemetrySandbox
 from backend.app.config import Settings
 from backend.app.db import Database
@@ -149,8 +159,10 @@ class ModelRouter:
         fallback_fn: Callable[[], Any],
         incident_id: Optional[str] = None,
         trace_id: Optional[str] = None,
+        system_prompt: Optional[str] = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        system = system_prompt or DEFAULT_SYSTEM
         tr_id = trace_id or f"tr-{uuid.uuid4().hex[:10]}"
         used_live = False
         used_local = False
@@ -162,7 +174,7 @@ class ModelRouter:
                 local_model = (
                     self.settings.local_fast_model if tier == "fast" else self.settings.local_reasoning_model
                 )
-                live = await self._call_local(local_model, prompt)
+                live = await self._call_local(local_model, prompt, system)
                 if live:
                     used_live = used_local = True
                     result = live
@@ -171,7 +183,7 @@ class ModelRouter:
                     self._local_unavailable_until = time.monotonic() + self.LOCAL_COOLDOWN_SECONDS
 
             if result is None:
-                cloud_model, live = await self._call_cloud(tier, prompt)
+                cloud_model, live = await self._call_cloud(tier, prompt, system)
                 if live:
                     used_live = True
                     result = live
@@ -225,20 +237,20 @@ class ModelRouter:
             "used_local": used_local,
         }
 
-    async def _call_cloud(self, tier: str, prompt: str) -> tuple[str, Optional[str]]:
+    async def _call_cloud(self, tier: str, prompt: str, system: str = DEFAULT_SYSTEM) -> tuple[str, Optional[str]]:
         """Cloud tier routing: fast -> OpenAI; reasoning -> Anthropic, else OpenAI."""
         if tier == "fast" and self.settings.openai_api_key:
             model = self.settings.fast_tier_model
-            return model, await self._call_openai(model, prompt)
+            return model, await self._call_openai(model, prompt, system)
         if tier == "reasoning" and self.settings.anthropic_api_key:
             model = self.settings.reasoning_tier_model
-            return model, await self._call_anthropic(model, prompt)
+            return model, await self._call_anthropic(model, prompt, system)
         if tier == "reasoning" and self.settings.openai_api_key:
             model = self.settings.openai_reasoning_model
-            return model, await self._call_openai(model, prompt)
+            return model, await self._call_openai(model, prompt, system)
         return "", None
 
-    async def _call_local(self, model: str, prompt: str) -> Optional[str]:
+    async def _call_local(self, model: str, prompt: str, system: str = DEFAULT_SYSTEM) -> Optional[str]:
         """Call an OpenAI-compatible /chat/completions endpoint (Ollama, vLLM, Colab tunnel)."""
         url = f"{self.settings.local_llm_base_url.rstrip('/')}/chat/completions"
         try:
@@ -251,7 +263,7 @@ class ModelRouter:
                         "temperature": 0.1,
                         "stream": False,
                         "messages": [
-                            {"role": "system", "content": "You are ZERON, an autonomous SRE AI agent."},
+                            {"role": "system", "content": system},
                             {"role": "user", "content": prompt},
                         ],
                     },
@@ -263,7 +275,7 @@ class ModelRouter:
             return None
         return None
 
-    async def _call_openai(self, model: str, prompt: str) -> Optional[str]:
+    async def _call_openai(self, model: str, prompt: str, system: str = DEFAULT_SYSTEM) -> Optional[str]:
         try:
             async with self._client(15.0) as client:
                 r = await client.post(
@@ -273,7 +285,7 @@ class ModelRouter:
                         "model": model,
                         "temperature": 0.1,
                         "messages": [
-                            {"role": "system", "content": "You are ZERON, an autonomous SRE AI agent."},
+                            {"role": "system", "content": system},
                             {"role": "user", "content": prompt},
                         ],
                     },
@@ -284,7 +296,7 @@ class ModelRouter:
             return None
         return None
 
-    async def _call_anthropic(self, model: str, prompt: str) -> Optional[str]:
+    async def _call_anthropic(self, model: str, prompt: str, system: str = DEFAULT_SYSTEM) -> Optional[str]:
         try:
             async with self._client(15.0) as client:
                 r = await client.post(
@@ -297,7 +309,7 @@ class ModelRouter:
                         "model": model,
                         "max_tokens": 900,
                         "temperature": 0.1,
-                        "system": "You are ZERON, an autonomous SRE AI agent.",
+                        "system": system,
                         "messages": [{"role": "user", "content": prompt}],
                     },
                 )
@@ -496,7 +508,9 @@ class IncidentOrchestrator:
         # Stage 3 & 4: Parallel telemetry_detective (fast) + AST code_archaeologist (reasoning)
         async def run_telemetry_detective() -> tuple[dict[str, Any], AgentStepTrace]:
             self.bus.publish(inc.id, "node_started", {"node": "telemetry_detective", "tier": "fast"})
-            prompt = f"Triage telemetry for {inc.primary_service}: {json.dumps(inc.anomaly_summary)}"
+            prompt = telemetry_triage_prompt(
+                inc.primary_service, inc.anomaly_summary, [c.model_dump() for c in comp.clusters[:6]]
+            )
 
             def _fb() -> dict[str, Any]:
                 cids = [c.cluster_id for c in comp.clusters[:3]] + [f"metric:{inc.primary_service}:anomaly"]
@@ -511,7 +525,9 @@ class IncidentOrchestrator:
                     ),
                 }
 
-            res = await self.router.execute("telemetry_detective", "fast", prompt, _fb, inc.id, trace_id)
+            res = await self.router.execute(
+                "telemetry_detective", "fast", prompt, _fb, inc.id, trace_id, system_prompt=SYSTEM_FAST
+            )
             findings = res["content"] if isinstance(res["content"], dict) else _fb()
             if res["used_live"]:
                 # Model output is advisory: keep grounded citations/clusters, adopt its narrative fields.
@@ -551,9 +567,14 @@ class IncidentOrchestrator:
             )
             pms = [c.citation_id for c in retrieved if c.node_type == "Postmortem"]
             rbs = [c.citation_id for c in retrieved if c.node_type == "Runbook"]
-            prompt = (
-                f"Correlate AST findings {json.dumps(ast_info, default=str)} "
-                f"with GraphRAG commit {primary_commit.citation_id if primary_commit else 'none'}."
+            prompt = code_archaeologist_prompt(
+                inc.primary_service,
+                ast_info,
+                [
+                    {"id": c.citation_id, "type": c.node_type, "title": c.title, "snippet": c.snippet}
+                    for c in retrieved[:8]
+                ],
+                primary_commit.citation_id if primary_commit else None,
             )
 
             def _fb() -> dict[str, Any]:
@@ -575,7 +596,9 @@ class IncidentOrchestrator:
                     ),
                 }
 
-            res = await self.router.execute("code_archaeologist", "reasoning", prompt, _fb, inc.id, trace_id)
+            res = await self.router.execute(
+                "code_archaeologist", "reasoning", prompt, _fb, inc.id, trace_id, system_prompt=SYSTEM_REASONING
+            )
             findings = res["content"] if isinstance(res["content"], dict) else _fb()
             if res["used_live"]:
                 # AST localization stays grounded in the real parse; the model may refine the narrative,
@@ -708,10 +731,18 @@ class IncidentOrchestrator:
             mit_res = await self.router.execute(
                 "mitigation_strategist",
                 "reasoning",
-                f"Attempt {attempt + 1} mitigation for {inc.id}. Feedback: {critique_feedback or 'none'}",
+                mitigation_prompt(
+                    attempt + 1,
+                    inc.primary_service,
+                    inc.title,
+                    code_findings.get("llm_root_cause_summary") or code_findings.get("summary", ""),
+                    citations,
+                    critique_feedback,
+                ),
                 lambda: candidate_prop.model_dump(),
                 inc.id,
                 trace_id,
+                system_prompt=SYSTEM_REASONING,
             )
             if mit_res["used_live"] and not (attempt == 0 and simulate_critic_rejection):
                 mit_json = parse_llm_json(mit_res["content"])
@@ -759,10 +790,18 @@ class IncidentOrchestrator:
             critic_res = await self.router.execute(
                 "critic_verifier",
                 "reasoning",
-                f"Verify syntax, safety & citations for attempt {attempt + 1}",
+                critic_prompt(
+                    inc.primary_service,
+                    [c.citation_id for c in retrieved],
+                    sorted(telem_id_set),
+                    list(mitigation.citations),
+                    mitigation.fix_diff,
+                    candidate_code,
+                ),
                 lambda: {"passed": verdict.passed, "issues": verdict.issues},
                 inc.id,
                 trace_id,
+                system_prompt=SYSTEM_CRITIC,
             )
 
             if verdict.passed:
