@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from collections import defaultdict
@@ -43,6 +44,34 @@ MODEL_PRICING_PER_1K: dict[str, tuple[float, float]] = {
     "claude-3-5-sonnet-20241022": (0.00300, 0.01500),
     "zeron-reasoning-tier": (0.00300, 0.01500),
 }
+
+
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def parse_llm_json(content: Any) -> Optional[dict[str, Any]]:
+    """Best-effort parse of a model reply into a JSON object (handles ```json fences / leading prose)."""
+    if isinstance(content, dict):
+        return content
+    if not isinstance(content, str) or not content.strip():
+        return None
+    candidates = [m.group(1) for m in _JSON_FENCE_RE.finditer(content)] + [content]
+    start, end = content.find("{"), content.rfind("}")
+    if 0 <= start < end:
+        candidates.append(content[start : end + 1])
+    for cand in candidates:
+        try:
+            obj = json.loads(cand.strip())
+        except (ValueError, TypeError):
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
+def _llm_str(obj: Optional[dict[str, Any]], key: str, min_len: int = 1) -> Optional[str]:
+    val = (obj or {}).get(key)
+    return val.strip() if isinstance(val, str) and len(val.strip()) >= min_len else None
 
 
 class SSEEventBus:
@@ -484,6 +513,16 @@ class IncidentOrchestrator:
 
             res = await self.router.execute("telemetry_detective", "fast", prompt, _fb, inc.id, trace_id)
             findings = res["content"] if isinstance(res["content"], dict) else _fb()
+            if res["used_live"]:
+                # Model output is advisory: keep grounded citations/clusters, adopt its narrative fields.
+                llm = parse_llm_json(res["content"])
+                findings = _fb()
+                findings["llm_parsed"] = llm is not None
+                if _llm_str(llm, "summary", 10):
+                    findings["summary"] = _llm_str(llm, "summary", 10)
+                for key in ("anomaly_class", "severity"):
+                    if _llm_str(llm, key):
+                        findings[f"llm_{key}"] = _llm_str(llm, key)
             step = AgentStepTrace(
                 node="telemetry_detective",
                 status="completed",
@@ -538,6 +577,22 @@ class IncidentOrchestrator:
 
             res = await self.router.execute("code_archaeologist", "reasoning", prompt, _fb, inc.id, trace_id)
             findings = res["content"] if isinstance(res["content"], dict) else _fb()
+            if res["used_live"]:
+                # AST localization stays grounded in the real parse; the model may refine the narrative,
+                # pick among *retrieved* commits, and draft a patch that the Critic must approve.
+                llm = parse_llm_json(res["content"])
+                findings = _fb()
+                findings["llm_parsed"] = llm is not None
+                if _llm_str(llm, "summary", 10):
+                    findings["summary"] = _llm_str(llm, "summary", 10)
+                if _llm_str(llm, "root_cause_summary", 20):
+                    findings["llm_root_cause_summary"] = _llm_str(llm, "root_cause_summary", 20)
+                retrieved_commit_ids = {c.citation_id for c in commits}
+                if _llm_str(llm, "suspected_commit_id") in retrieved_commit_ids:
+                    findings["suspected_commit_id"] = _llm_str(llm, "suspected_commit_id")
+                if _llm_str(llm, "candidate_patch_code", 10):
+                    findings["llm_candidate_patch_code"] = _llm_str(llm, "candidate_patch_code", 10) + "\n"
+                    findings["llm_fix_diff"] = _llm_str(llm, "fix_diff", 10) or findings["fix_diff"]
             step = AgentStepTrace(
                 node="code_archaeologist",
                 status="completed",
@@ -617,7 +672,17 @@ class IncidentOrchestrator:
                     )
                     return prop, unsafe_code
 
-                safe_code = code_findings.get("candidate_patch_code") or "def safe_noop(timeout=2.0):\n    return True\n"
+                # First attempt prefers a model-drafted patch (Critic-gated); retries fall back to the
+                # grounded reference patch from the GraphRAG commit.
+                use_llm_patch = attempt == 0 and bool(code_findings.get("llm_candidate_patch_code"))
+                safe_code = (
+                    code_findings.get("llm_candidate_patch_code")
+                    if use_llm_patch
+                    else code_findings.get("candidate_patch_code")
+                ) or "def safe_noop(timeout=2.0):\n    return True\n"
+                fix_diff = (
+                    code_findings.get("llm_fix_diff") if use_llm_patch else code_findings.get("fix_diff")
+                ) or "# No patch diff"
                 prop = MitigationProposal(
                     root_cause_summary=(
                         f"Root cause isolated via AST + GraphRAG to {commit_ref} in `{inc.primary_service}` "
@@ -633,7 +698,7 @@ class IncidentOrchestrator:
                     suspected_file=code_findings.get("file_path"),
                     suspected_function=code_findings.get("function_name"),
                     rollback_command=spec.rollback_command,
-                    fix_diff=code_findings.get("fix_diff") or "# No patch diff",
+                    fix_diff=fix_diff,
                     proposed_write_action=spec.proposed_write_action,
                     citations=citations,
                 )
@@ -648,10 +713,21 @@ class IncidentOrchestrator:
                 inc.id,
                 trace_id,
             )
-            if mit_res["used_live"] and isinstance(mit_res["content"], str) and len(mit_res["content"]) > 30 and not (attempt == 0 and simulate_critic_rejection):
-                candidate_prop = candidate_prop.model_copy(
-                    update={"root_cause_summary": f"{mit_res['content']}\n\n[Evidence: {', '.join(citations)}]"}
+            if mit_res["used_live"] and not (attempt == 0 and simulate_critic_rejection):
+                mit_json = parse_llm_json(mit_res["content"])
+                live_summary = (
+                    _llm_str(mit_json, "root_cause_summary", 30)
+                    or code_findings.get("llm_root_cause_summary")
+                    or (
+                        mit_res["content"].strip()
+                        if mit_json is None and isinstance(mit_res["content"], str) and len(mit_res["content"].strip()) > 30
+                        else None
+                    )
                 )
+                if live_summary:
+                    candidate_prop = candidate_prop.model_copy(
+                        update={"root_cause_summary": f"{live_summary}\n\n[Evidence: {', '.join(citations)}]"}
+                    )
             mitigation = candidate_prop
 
             mit_step = AgentStepTrace(

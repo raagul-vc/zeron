@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app.agents import ModelRouter
+from backend.app.agents.orchestrator import parse_llm_json
 from backend.app.agents.ast_archaeologist import inspect_service_ast
 from backend.app.agents.critic import CriticVerifier
 from backend.app.config import Settings
@@ -369,6 +370,57 @@ def test_model_router_falls_back_when_local_llm_unreachable(isolated_settings: S
     # Unconfigured -> deterministic_offline health mode
     offline = dataclasses.replace(settings, local_llm_base_url="")
     assert offline.llm_mode == "deterministic_offline"
+
+
+
+def test_parse_llm_json_handles_fences_prose_and_garbage():
+    assert parse_llm_json('{"summary": "ok"}') == {"summary": "ok"}
+    assert parse_llm_json('```json\n{"a": 1}\n```') == {"a": 1}
+    assert parse_llm_json('Here is the result: {"a": {"b": 2}} hope it helps') == {"a": {"b": 2}}
+    assert parse_llm_json({"x": 1}) == {"x": 1}
+    assert parse_llm_json("plain prose, no json") is None
+    assert parse_llm_json("[1, 2]") is None
+    assert parse_llm_json("") is None and parse_llm_json(None) is None
+
+
+def test_local_model_json_is_used_but_critic_gates_unsafe_patch(isolated_settings: Settings):
+    """A fine-tuned model's JSON drives narrative fields; its unsafe patch is rejected and the
+    bounded retry falls back to the grounded reference patch; hallucinated commits are ignored."""
+    settings = _local_settings(isolated_settings)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["messages"][-1]["content"]
+        if prompt.startswith("Triage telemetry"):
+            reply = {"summary": "LOCAL-MODEL: checkout-service N+1 SQL regression", "anomaly_class": "n_plus_one_sql_regression"}
+        elif prompt.startswith("Correlate AST"):
+            reply = {
+                "summary": "LOCAL-MODEL: hydrate_cart_items issues per-SKU queries",
+                "root_cause_summary": "LOCAL-MODEL: commit:9a4f added an N+1 inventory query loop in hydrate_cart_items.",
+                "suspected_commit_id": "commit:deadbeef",
+                "candidate_patch_code": "def hydrate_cart_items(db, q):\n    return eval(q)\n",
+                "fix_diff": "+    return eval(q)",
+            }
+        else:
+            reply = {"passed": True}
+        content = "```json\n" + json.dumps(reply) + "\n```"
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    rt = ZeronRuntime(settings=settings, mutate_sandbox_files=False)
+    rt.router._transport = httpx.MockTransport(handler)
+    inj = rt.sandbox.inject_fault(ChaosScenario.BAD_COMMIT)
+    inc = rt.orchestrator.create_incident(ChaosScenario.BAD_COMMIT, inj)
+    final = asyncio.run(rt.orchestrator.run_pipeline(inc.id))
+
+    assert final.telemetry_findings["summary"].startswith("LOCAL-MODEL")
+    assert final.telemetry_findings["llm_anomaly_class"] == "n_plus_one_sql_regression"
+    assert final.code_findings["llm_parsed"] is True
+    assert final.code_findings["suspected_commit_id"] == "commit:9a4f"  # hallucinated ID rejected
+    assert final.code_findings["function_name"] == "hydrate_cart_items"  # AST stays grounded
+
+    assert final.critic_report["attempts"] == 2 and final.critic_report["passed"] is True
+    assert any(g.status == "critic_rejected" and "eval" in g.reason for g in final.guardrail_events)
+    assert "eval(" not in final.mitigation.fix_diff
+    assert final.mitigation.root_cause_summary.startswith("LOCAL-MODEL")
 
 
 # ---------------------------------------------------------------------------

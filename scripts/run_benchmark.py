@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import tempfile
 from pathlib import Path
 
-from backend.app.config import get_settings
-from backend.app.db import Database
-from backend.app.evals.runner import run_benchmark_eval
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from backend.app.config import get_settings  # noqa: E402
+from backend.app.db import Database  # noqa: E402
+from backend.app.evals.runner import run_benchmark_eval  # noqa: E402
 
 
 async def _main() -> None:

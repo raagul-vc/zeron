@@ -245,5 +245,5 @@ export interface HealthResponse {
   active_incident_id?: string | null;
   graph_nodes: number;
   graph_edges: number;
-  llm_mode: string;
+  llm_mode: 'local_ollama' | 'live' | 'deterministic_offline' | string;
 }

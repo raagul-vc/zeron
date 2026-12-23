@@ -83,6 +83,10 @@ LOCAL_FAST_MODEL=zeron-sre-fast
 LOCAL_REASONING_MODEL=zeron-sre-reasoning
 ```
 
+When running under Docker Compose, use `LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1` to reach Ollama on the host. Compose reads your `.env` if one exists.
+
+When the model replies with JSON, the pipeline uses its summaries and root-cause text. A commit ID is accepted only if it was in the retrieved GraphRAG context, and AST line numbers always come from the real parse. A patch drafted by the model goes to the Critic Verifier on the first attempt; if the critic rejects it, the retry uses the reference patch from the matching commit. Approval always applies the known-good sandbox remediation.
+
 Routing priority is `LOCAL_LLM_BASE_URL`, then `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`, then the deterministic offline engine. If the local endpoint can't be reached, ZERON falls back right away and skips the endpoint for 30s. Local calls are recorded at `$0.00` but still priced against the reasoning-tier baseline, so `model_router_savings_pct` in `GET /api/llmops/metrics` shows the savings. `GET /api/health` reports `llm_mode` as `local_ollama`, `live`, or `deterministic_offline`.
 
 ## API Routes

@@ -20,6 +20,12 @@ const SCENARIO_LABELS: Record<ChaosScenario, string> = {
   latency_spike: 'Latency Spike (PSP Timeout)',
 };
 
+const LLM_MODE_BADGES: Record<string, { label: string; tone: string; title: string }> = {
+  local_ollama: { label: 'LLM: LOCAL / COLAB', tone: 'emerald', title: 'Routing to LOCAL_LLM_BASE_URL (Ollama / vLLM / Colab) at $0.00 per call' },
+  live: { label: 'LLM: CLOUD', tone: 'cyan', title: 'Routing to Anthropic / OpenAI API keys' },
+  deterministic_offline: { label: 'LLM: OFFLINE', tone: 'amber', title: 'No model configured: deterministic offline engine' },
+};
+
 export function TopCommandBar({
   health,
   scenario,
@@ -32,6 +38,7 @@ export function TopCommandBar({
   onToggleCopilot,
 }: Props) {
   const isIncident = health?.system_state === 'INCIDENT ACTIVE';
+  const llmBadge = health?.llm_mode ? LLM_MODE_BADGES[health.llm_mode] : undefined;
 
   return (
     <header className="top-bar">
@@ -51,6 +58,12 @@ export function TopCommandBar({
           {isIncident ? <ShieldAlert size={13} /> : <ShieldCheck size={13} />}
           <span>{health?.system_state || 'HEALTHY'}</span>
         </div>
+
+        {llmBadge && (
+          <span className={`badge ${llmBadge.tone} mono`} title={llmBadge.title}>
+            {llmBadge.label}
+          </span>
+        )}
       </div>
 
       <div className="controls-group">
