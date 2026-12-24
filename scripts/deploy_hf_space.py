@@ -1,4 +1,4 @@
-"""Deploy ZERON to a free Hugging Face Docker Space.
+"""Deploy ZERON to a Hugging Face Docker Space (Docker Spaces require a Hugging Face PRO plan).
 
     hf auth login                                   # once (token with "write" scope)
     python scripts/deploy_hf_space.py               # -> https://<user>-zeron.hf.space
@@ -40,7 +40,12 @@ def main() -> int:
     api = HfApi()
     user = api.whoami()["name"]
     repo_id = f"{user}/{args.space}"
-    api.create_repo(repo_id, repo_type="space", space_sdk="docker", private=args.private, exist_ok=True)
+    try:
+        api.create_repo(repo_id, repo_type="space", space_sdk="docker", private=args.private, exist_ok=True)
+    except Exception as exc:  # 402: Docker Spaces need PRO on free accounts
+        print(f"Could not create the Space: {exc}\nUse the Render blueprint (render.yaml) for a free deploy.",
+              file=sys.stderr)
+        return 1
     api.upload_folder(repo_id=repo_id, repo_type="space", folder_path=str(ROOT_DIR),
                       allow_patterns=ALLOW, ignore_patterns=IGNORE,
                       commit_message="Deploy ZERON")

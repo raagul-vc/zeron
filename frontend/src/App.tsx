@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, subscribeIncidentStream } from './api';
+import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { CopilotDrawer } from './components/CopilotDrawer';
 import { GraphExplorerView } from './components/GraphExplorerView';
 import { LeftRail, type NavTab } from './components/LeftRail';
@@ -36,6 +37,7 @@ export function App() {
   const [liveEvents, setLiveEvents] = useState<LiveEvent[]>([]);
   const [runningNodes, setRunningNodes] = useState<string[]>([]);
   const [toast, setToast] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const eventSeq = useRef(0);
 
   const flash = useCallback((tone: 'ok' | 'warn' | 'err', text: string) => {
@@ -129,10 +131,12 @@ export function App() {
     return unsub;
   }, [activeIncident?.id, refreshAll, flash]);
 
-  const handleInjectFault = async () => {
+  const handleInjectFault = async (override?: ChaosScenario) => {
     setInjecting(true);
     try {
-      const res = await api.injectChaos(scenario);
+      const sc = override ?? scenario;
+      if (override) setScenario(override);
+      const res = await api.injectChaos(sc);
       setActiveTab('warroom');
       flash('warn', `Chaos injected on ${res.target_service} — agents investigating ${res.incident_id ?? ''}`);
       await refreshAll(res.incident_id);
@@ -179,7 +183,82 @@ export function App() {
     setCopilotOpen(true);
   };
 
+  const handleRunEvalFromPalette = async () => {
+    setActiveTab('llmops');
+    flash('warn', 'Running benchmark eval — 4 chaos scenarios + NAB/Loghub…');
+    try {
+      await handleRunEval();
+      flash('ok', 'Benchmark eval complete');
+    } catch (e) {
+      flash('err', `Eval failed: ${(e as Error).message}`);
+    }
+  };
+
+  // Global keyboard shortcuts: Ctrl/Cmd+K palette, 1-4 tabs (ignored while typing)
+  useEffect(() => {
+    const tabs: NavTab[] = ['warroom', 'graphrag', 'llmops', 'modellab'];
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+        return;
+      }
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+      if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+      const n = Number(e.key);
+      if (n >= 1 && n <= 4) setActiveTab(tabs[n - 1]);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const investigating = runningNodes.length > 0 || activeIncident?.status === 'investigating' || activeIncident?.status === 'detecting';
+
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    const scen: Array<[ChaosScenario, string]> = [
+      ['bad_commit', 'Bad commit — N+1 SQL 500s'],
+      ['memory_leak', 'Memory leak — RSS OOM ramp'],
+      ['db_pool_exhaustion', 'DB pool exhaustion — cascade'],
+      ['latency_spike', 'Latency spike — PSP timeout'],
+    ];
+    const busy = injecting || investigating;
+    const inc = activeIncident;
+    return [
+      { id: 'tab-warroom', group: 'Navigate', label: 'Go to War Room', keys: '1', run: () => setActiveTab('warroom') },
+      { id: 'tab-graph', group: 'Navigate', label: 'Go to GraphRAG explorer', keys: '2', run: () => setActiveTab('graphrag') },
+      { id: 'tab-llmops', group: 'Navigate', label: 'Go to LLMOps & evals', keys: '3', run: () => setActiveTab('llmops') },
+      { id: 'tab-lab', group: 'Navigate', label: 'Go to Model Lab', keys: '4', run: () => setActiveTab('modellab') },
+      ...scen.map(([id, label]) => ({
+        id: `inject-${id}`,
+        group: 'Chaos',
+        label: `Inject: ${label}`,
+        hint: busy ? 'agents busy' : undefined,
+        disabled: busy,
+        run: () => void handleInjectFault(id),
+      })),
+      { id: 'reset', group: 'Chaos', label: 'Reset sandbox to clean state', disabled: resetting, run: () => void handleResetSandbox() },
+      {
+        id: 'approve',
+        group: 'Incident',
+        label: inc ? `Approve & heal ${inc.id}` : 'Approve & heal (no incident)',
+        hint: inc?.status,
+        disabled: !inc || inc.status !== 'awaiting_approval' || approving,
+        run: () => inc && void handleApproveHeal(inc.id),
+      },
+      {
+        id: 'postmortem',
+        group: 'Incident',
+        label: inc ? `Download postmortem.md for ${inc.id}` : 'Download postmortem (no incident)',
+        disabled: !inc,
+        run: () => inc && window.open(api.postmortemUrl(inc.id), '_blank', 'noopener'),
+      },
+      { id: 'copilot', group: 'Incident', label: copilotOpen ? 'Close SRE Copilot' : 'Open SRE Copilot', run: () => setCopilotOpen((o) => !o) },
+      { id: 'eval', group: 'Evaluate', label: 'Run benchmark eval (scenarios + NAB/Loghub)', run: () => void handleRunEvalFromPalette() },
+      { id: 'docs', group: 'Evaluate', label: 'Open API docs (/docs)', run: () => window.open(`${api.baseUrl}/docs`, '_blank', 'noopener') },
+    ];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [injecting, investigating, resetting, approving, activeIncident, copilotOpen]);
 
   return (
     <div className="app-shell">
@@ -195,6 +274,7 @@ export function App() {
         resetting={resetting}
         copilotOpen={copilotOpen}
         onToggleCopilot={() => setCopilotOpen((o) => !o)}
+        onOpenPalette={() => setPaletteOpen(true)}
         onOpenModelLab={() => setActiveTab('modellab')}
       />
 
@@ -232,6 +312,8 @@ export function App() {
         incidentId={activeIncident?.id}
         prefillQuery={copilotPrefill}
       />
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} actions={paletteActions} />
 
       {toast && (
         <div className={`toast toast-${toast.tone}`} role="status">

@@ -95,6 +95,7 @@ export const api = {
     }
     return (await res.json()) as CopilotAskResponse;
   },
+  baseUrl: API_BASE,
   postmortemUrl: (incidentId: string) => `${API_BASE}/api/incidents/${encodeURIComponent(incidentId)}/postmortem.md`,
   getModelInfo: () => requestJson<ModelInfo>('/api/model/info'),
   runPlayground: (prompt: string, tier: PlaygroundTier, maxTokens = 700) =>

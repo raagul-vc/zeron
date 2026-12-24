@@ -2,6 +2,8 @@
 
 **ZERON** is a self-contained AI Systems Engineering backend & orchestrator for zero-downtime incident detection, AST-grounded root-cause localization, adversarial safety verification, hybrid GraphRAG retrieval, multimodal voice/text copilot triage, and human-in-the-loop self-healing.
 
+**Live demo:** https://zeron-9s54.onrender.com · API docs: https://zeron-9s54.onrender.com/docs (free instance: the first visit after it has been idle takes about a minute to wake up)
+
 Designed to connect directly with a React / Lovable War-Room frontend (`http://localhost:5173`) and includes an integrated dark tactical War-Room UI (`frontend/`) plus interactive Swagger docs at `http://127.0.0.1:8000/docs`.
 
 ## Architecture Overview
@@ -111,21 +113,28 @@ pip install -r backend/requirements.txt && uvicorn backend.app.main:app --host 1
 The same Docker image runs on any container host; it listens on `$PORT` (default `8000`), seeds its SQLite
 database and knowledge graph on start, and needs no API keys (deterministic offline mode at $0).
 
-**Hugging Face Spaces (recommended: 2 vCPU / 16 GB free)**
+**Live demo: https://zeron-9s54.onrender.com** ([Swagger](https://zeron-9s54.onrender.com/docs) ·
+[health](https://zeron-9s54.onrender.com/api/health)), deployed from this repository on Render's free plan.
+
+**Render (free plan, recommended)**: in the Render dashboard choose **New → Blueprint** and pick this repository;
+[`render.yaml`](render.yaml) builds the Dockerfile and health-checks `/api/health`. Free instances have no
+persistent disk (incidents reset on restart) and sleep after ~15 minutes idle; the first request wakes them in about a
+minute. The GitHub repo does not contain the trained model files, so the cloud detector runs without the pretrained
+IsolationForest (Z-score + live IsolationForest only).
+
+**Hugging Face Spaces** (Docker Spaces now need a PRO subscription):
 
 ```bash
 pip install huggingface_hub
 hf auth login                          # token with "write" scope from huggingface.co/settings/tokens
-python scripts/deploy_hf_space.py      # creates <user>/zeron, uploads, waits for the build
-python scripts/verify_deployment.py https://<user>-zeron.hf.space
+python scripts/deploy_hf_space.py      # creates <user>/zeron, uploads incl. models/, waits for the build
 ```
 
-The Space card comes from [`deploy/hf_space/README.md`](deploy/hf_space/README.md). The upload includes
-`models/` (the NAB IsolationForest and graph embeddings, if trained), so the cloud detector uses the pretrained model.
+Verify any deployment end to end:
 
-**Render (free plan)**: in the Render dashboard choose **New → Blueprint** and pick this repository;
-[`render.yaml`](render.yaml) builds the Dockerfile and health-checks `/api/health`. Free instances have no
-persistent disk (incidents reset on restart) and sleep after ~15 minutes idle; the first request wakes them in about a minute.
+```bash
+python scripts/verify_deployment.py https://zeron-9s54.onrender.com
+```
 
 Without the raw datasets, `POST /api/llmops/run-eval` reports the recorded real-data benchmark from
 `models/real_benchmarks_published.json` (shown as *published real-data run* in the LLMOps tab) instead of fixture numbers.

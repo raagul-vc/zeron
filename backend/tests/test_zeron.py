@@ -214,6 +214,11 @@ def test_full_end_to_end_live_remediation_copilot_sql_and_benchmark_eval(client:
     assert hdata["status"] == "healed"
     assert hdata["remediation_applied"]["probe"]["fault_active"] is False
     assert hdata["remediation_applied"]["probe"]["db_queries_executed"] == 2
+    # Patched path is repo-relative: no local absolute path leaks into postmortems / UI
+    assert hdata["remediation_applied"]["patched_file"] == "sandbox/services/checkout_service.py"
+    pm = client.get(f"/api/incidents/{inc_id}/postmortem.md")
+    assert pm.status_code == 200
+    assert str(Path(__file__).resolve().parents[2]) not in pm.text
 
     # Copilot compare before vs after healing via SQL
     q2 = client.post("/api/copilot/ask", json={"query": "Compare errors before vs after healing", "incident_id": inc_id})

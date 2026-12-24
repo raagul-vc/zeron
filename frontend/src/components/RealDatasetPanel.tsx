@@ -38,9 +38,9 @@ function Tile({ label, value, bar, color }: { label: string; value: string; bar?
   );
 }
 
-export function RealDatasetPanel({ data, llmMode }: { data?: RealDatasetMetrics | null; llmMode?: string | null }) {
+export function RealDatasetPanel({ data, llmMode, embedded }: { data?: RealDatasetMetrics | null; llmMode?: string | null; embedded?: boolean }) {
   return (
-    <div className="panel">
+    <div className={embedded ? 'panel-embedded' : 'panel'}>
       <div className="panel-header">
         <div className="panel-title">
           <Database size={16} color="var(--cyan)" />

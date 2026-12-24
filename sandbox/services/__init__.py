@@ -16,6 +16,15 @@ from sandbox.services import (
 )
 
 SANDBOX_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = SANDBOX_DIR.parents[1]
+
+
+def _display_path(path: Path) -> str:
+    """Repo-relative POSIX path (never leak absolute host paths into incidents / postmortems)."""
+    try:
+        return path.resolve().relative_to(_REPO_ROOT).as_posix()
+    except ValueError:
+        return path.name
 
 SERVICE_MODULE_MAP: dict[str, dict[str, Any]] = {
     "checkout-service": {
@@ -100,7 +109,7 @@ def apply_live_remediation(scenario: str, incident_id: str) -> dict[str, Any]:
         path.write_text(patched, encoding="utf-8")
         importlib.reload(checkout_service)
         checkout_service.FAULT_N_PLUS_ONE_ENABLED = False
-        applied["patched_file"] = str(path)
+        applied["patched_file"] = _display_path(path)
         applied["probe"] = checkout_service.execute_health_probe()
 
     elif scenario == "memory_leak":
@@ -112,7 +121,7 @@ def apply_live_remediation(scenario: str, incident_id: str) -> dict[str, Any]:
         importlib.reload(recommendation_worker)
         recommendation_worker.FAULT_UNBOUNDED_CACHE_ENABLED = False
         recommendation_worker.clear_caches()
-        applied["patched_file"] = str(path)
+        applied["patched_file"] = _display_path(path)
         applied["probe"] = recommendation_worker.execute_health_probe()
 
     elif scenario == "db_pool_exhaustion":
@@ -123,7 +132,7 @@ def apply_live_remediation(scenario: str, incident_id: str) -> dict[str, Any]:
         path.write_text(patched, encoding="utf-8")
         importlib.reload(orders_api)
         orders_api.FAULT_POOL_LEAK_ENABLED = False
-        applied["patched_file"] = str(path)
+        applied["patched_file"] = _display_path(path)
         applied["probe"] = orders_api.execute_health_probe()
 
     elif scenario == "latency_spike":
@@ -136,7 +145,7 @@ def apply_live_remediation(scenario: str, incident_id: str) -> dict[str, Any]:
         importlib.reload(payment_worker)
         payment_worker.FAULT_RETRY_STORM_ENABLED = False
         payment_worker.CIRCUIT_BREAKER_OPEN = True
-        applied["patched_file"] = str(path)
+        applied["patched_file"] = _display_path(path)
         applied["probe"] = payment_worker.execute_health_probe()
 
     _APPLIED_REMEDIATIONS.append(applied)

@@ -1,4 +1,4 @@
-import { Flame, Bot, BrainCircuit, RotateCcw, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
+import { Bot, Command, Flame, BrainCircuit, RotateCcw, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
 import type { ChaosScenario, HealthResponse, ModelInfo } from '../types';
 
 interface Props {
@@ -13,6 +13,7 @@ interface Props {
   resetting: boolean;
   copilotOpen: boolean;
   onToggleCopilot: () => void;
+  onOpenPalette: () => void;
 }
 
 const SCENARIO_LABELS: Record<ChaosScenario, string> = {
@@ -34,6 +35,7 @@ export function TopCommandBar({
   resetting,
   copilotOpen,
   onToggleCopilot,
+  onOpenPalette,
 }: Props) {
   const isIncident = health?.system_state === 'INCIDENT ACTIVE';
   const mode = modelInfo?.llm_mode || health?.llm_mode;
@@ -82,6 +84,11 @@ export function TopCommandBar({
       </div>
 
       <div className="controls-group">
+        <button className="btn palette-trigger" onClick={onOpenPalette} title="Command palette (Ctrl+K)">
+          <Command size={14} />
+          <kbd>Ctrl K</kbd>
+        </button>
+
         <select
           aria-label="Chaos Scenario"
           className="select-input mono"
