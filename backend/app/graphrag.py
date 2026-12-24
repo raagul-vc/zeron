@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 import threading
@@ -14,6 +15,8 @@ from typing import Any, Optional
 import networkx as nx
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+
+_LOG = logging.getLogger("zeron.graphrag")
 
 from backend.app.anomaly import SERVICE_EDGES, SERVICES
 from backend.app.db import Database
@@ -268,12 +271,121 @@ def _tokenize(text: str) -> list[str]:
     return [t.lower() for t in _TOKEN_RE.findall(text)]
 
 
+def node_embedding_text(attrs: dict[str, Any], node_id: str) -> str:
+    """Canonical text embedded for a graph node (shared by the index and the offline trainer)."""
+    return f"{attrs.get('label', '')} {attrs.get('text', node_id)}".strip()
+
+
+def text_hash(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+
+
+class DenseNodeEncoder:
+    """Optional dense semantic backend (sentence-transformers, e.g. BAAI/bge-small-en-v1.5).
+
+    Loads pre-computed node vectors from ``graph_embeddings.npz`` (produced by
+    ``scripts/train_ml_models.py`` or the Colab master notebook) and lazily loads the
+    encoder only to embed queries and nodes added after the export. Any failure
+    (package missing, model not downloadable, corrupt file) disables the backend and
+    HybridGraphRAG falls back to TF-IDF transparently.
+    """
+
+    QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+
+    def __init__(self, path: Path) -> None:
+        import numpy as np  # local: numpy is a sklearn dependency
+
+        self._np = np
+        data = np.load(path, allow_pickle=False)
+        self.model_name = str(data["model_name"].item()) if "model_name" in data else "BAAI/bge-small-en-v1.5"
+        ids = [str(x) for x in data["node_ids"]]
+        hashes = [str(x) for x in data["text_hashes"]] if "text_hashes" in data else [""] * len(ids)
+        vecs = np.asarray(data["vectors"], dtype=np.float32)
+        if vecs.ndim != 2 or vecs.shape[0] != len(ids):
+            raise ValueError("graph_embeddings.npz: vectors/node_ids shape mismatch")
+        vecs /= np.maximum(np.linalg.norm(vecs, axis=1, keepdims=True), 1e-9)
+        self._cache: dict[tuple[str, str], Any] = {(i, h): v for i, h, v in zip(ids, hashes, vecs)}
+        self._by_id: dict[str, Any] = {i: v for i, v in zip(ids, vecs)}
+        self.dim = int(vecs.shape[1])
+        self._model = None
+        self._model_failed = False
+
+    @classmethod
+    def try_load(cls, path: Optional[Path]) -> Optional["DenseNodeEncoder"]:
+        if path is None or not Path(path).exists():
+            return None
+        try:
+            import importlib.util
+
+            if importlib.util.find_spec("sentence_transformers") is None:
+                _LOG.info("graph embeddings found but sentence-transformers is not installed; using TF-IDF")
+                return None
+            return cls(Path(path))
+        except Exception as exc:  # pragma: no cover - defensive
+            _LOG.warning("could not load graph embeddings %s: %s; using TF-IDF", path, exc)
+            return None
+
+    def _encoder(self):
+        if self._model is None and not self._model_failed:
+            try:
+                from sentence_transformers import SentenceTransformer
+
+                self._model = SentenceTransformer(self.model_name, device="cpu")
+            except Exception as exc:
+                self._model_failed = True
+                _LOG.warning("dense encoder %s unavailable (%s); using TF-IDF", self.model_name, exc)
+        return self._model
+
+    @property
+    def available(self) -> bool:
+        return not self._model_failed
+
+    def _encode(self, texts: list[str]):
+        model = self._encoder()
+        if model is None:
+            return None
+        vecs = model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
+        return self._np.asarray(vecs, dtype=self._np.float32)
+
+    def node_matrix(self, node_ids: list[str], texts: list[str]):
+        """Matrix of node vectors aligned to node_ids; embeds nodes missing from the export."""
+        np = self._np
+        rows: list[Any] = [None] * len(node_ids)
+        missing: list[int] = []
+        for i, (nid, txt) in enumerate(zip(node_ids, texts)):
+            vec = self._cache.get((nid, text_hash(txt)))
+            if vec is None and (nid, "") in self._cache:
+                vec = self._cache[(nid, "")]
+            if vec is None:
+                missing.append(i)
+            rows[i] = vec
+        if missing:
+            enc = self._encode([texts[i] for i in missing])
+            if enc is None:
+                # Encoder unavailable: fall back to stale vectors by id, else zeros.
+                for i in missing:
+                    rows[i] = self._by_id.get(node_ids[i], np.zeros(self.dim, dtype=np.float32))
+            else:
+                for j, i in enumerate(missing):
+                    rows[i] = enc[j]
+                    self._cache[(node_ids[i], text_hash(texts[i]))] = enc[j]
+        return np.vstack(rows) if rows else np.zeros((0, self.dim), dtype=np.float32)
+
+    def query_scores(self, query: str, matrix) -> Optional[list[float]]:
+        enc = self._encode([self.QUERY_PREFIX + query])
+        if enc is None or matrix is None or len(matrix) == 0:
+            return None
+        return [float(x) for x in (matrix @ enc[0])]
+
+
 class HybridGraphRAG:
     """Persistent NetworkX knowledge graph with explicit RRF (graph_score + bm25_score + semantic_score)."""
 
-    def __init__(self, graph_path: Path, db: Database) -> None:
+    def __init__(self, graph_path: Path, db: Database, embeddings_path: Optional[Path] = None) -> None:
         self.graph_path = graph_path
         self.db = db
+        self._dense: Optional[DenseNodeEncoder] = DenseNodeEncoder.try_load(embeddings_path)
+        self._dense_matrix = None
         self._lock = threading.RLock()
         self.graph: nx.MultiDiGraph = nx.MultiDiGraph()
         self._node_ids: list[str] = []
@@ -474,7 +586,7 @@ class HybridGraphRAG:
 
             for nid, attrs in self.graph.nodes(data=True):
                 self._node_ids.append(nid)
-                doc_text = f"{attrs.get('label', '')} {attrs.get('text', nid)}"
+                doc_text = node_embedding_text(attrs, nid)
                 corpus.append(doc_text)
                 toks = _tokenize(doc_text)
                 self._doc_tokens.append(toks)
@@ -492,6 +604,19 @@ class HybridGraphRAG:
             if corpus:
                 self._vectorizer = TfidfVectorizer(ngram_range=(1, 2), stop_words="english", sublinear_tf=True)
                 self._matrix = self._vectorizer.fit_transform(corpus)
+            self._dense_matrix = None
+            if self._dense is not None and self._dense.available and corpus:
+                try:
+                    self._dense_matrix = self._dense.node_matrix(self._node_ids, corpus)
+                except Exception as exc:  # pragma: no cover - defensive
+                    _LOG.warning("dense node embedding failed (%s); using TF-IDF", exc)
+                    self._dense_matrix = None
+
+    @property
+    def semantic_backend(self) -> str:
+        if self._dense is not None and self._dense.available and self._dense_matrix is not None:
+            return f"dense:{self._dense.model_name}"
+        return "tfidf"
 
     def _compute_bm25_scores(self, query: str) -> dict[str, float]:
         q_toks = _tokenize(query)
@@ -527,7 +652,8 @@ class HybridGraphRAG:
         Explicit Reciprocal Rank Fusion (RRF) combining:
           1. graph_score: 2-hop NetworkX structural blast-radius distance weight
           2. bm25_score: lexical BM25 keyword match
-          3. semantic_score: TF-IDF cosine similarity
+          3. semantic_score: dense bge-small cosine (when models/graph_embeddings.npz +
+             sentence-transformers are available), otherwise TF-IDF cosine similarity
         """
         with self._lock:
             if not self._node_ids:
@@ -570,13 +696,24 @@ class HybridGraphRAG:
 
             # 3. Semantic / TF-IDF Cosine Score
             semantic_scores: dict[str, float] = {}
-            if self._vectorizer is not None and self._matrix is not None:
+            dense_sims = None
+            if self._dense is not None and self._dense_matrix is not None:
+                try:
+                    dense_sims = self._dense.query_scores(full_query, self._dense_matrix)
+                except Exception as exc:  # pragma: no cover - defensive
+                    _LOG.warning("dense query failed (%s); using TF-IDF", exc)
+            if dense_sims is not None:
+                # bge cosine scores sit in ~[0.3, 0.9]; rank only clearly related nodes.
+                for idx, sim in enumerate(dense_sims):
+                    semantic_scores[self._node_ids[idx]] = round(max(0.0, sim), 4)
+            elif self._vectorizer is not None and self._matrix is not None:
                 qv = self._vectorizer.transform([full_query])
                 sims = cosine_similarity(qv, self._matrix).ravel()
                 for idx, sim in enumerate(sims):
                     semantic_scores[self._node_ids[idx]] = round(float(sim), 4)
             sem_sorted = sorted(semantic_scores.items(), key=lambda x: x[1], reverse=True)
-            sem_rank = {nid: i + 1 for i, (nid, sc) in enumerate(sem_sorted) if sc > 0.01}
+            sem_floor = 0.45 if dense_sims is not None else 0.01
+            sem_rank = {nid: i + 1 for i, (nid, sc) in enumerate(sem_sorted) if sc > sem_floor}
 
             # 4. Explicit Reciprocal Rank Fusion (RRF)
             rrf_k = 25.0
