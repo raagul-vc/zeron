@@ -41,3 +41,9 @@ Thumbs.db
 *.gguf
 *.safetensors
 training/outputs/
+
+# Trained ML artifacts & real datasets (downloaded at runtime; NAB = AGPL-3.0, Loghub = research use)
+models/*.joblib
+models/*.npz
+data/datasets/
+*.jsonl

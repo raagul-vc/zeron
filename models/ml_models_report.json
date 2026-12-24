@@ -1,0 +1,75 @@
+{
+  "created_at": "2026-12-24T04:18:38+00:00",
+  "anomaly_model": {
+    "feature_version": 1,
+    "feature_names": [
+      "z",
+      "robust_z",
+      "pct_jump",
+      "volatility_ratio",
+      "level_shift"
+    ],
+    "window": 60,
+    "contamination": 0.04,
+    "train_metrics": {
+      "precision": 0.1519,
+      "recall": 0.875,
+      "f1": 0.2589
+    },
+    "trained_on": [
+      "ec2_cpu_utilization_53ea38",
+      "ec2_cpu_utilization_5f5533",
+      "ec2_cpu_utilization_77c1ca",
+      "ec2_cpu_utilization_825cc2",
+      "ec2_cpu_utilization_ac20cd",
+      "ec2_cpu_utilization_c6585a",
+      "ec2_cpu_utilization_fe7f93",
+      "ec2_disk_write_bytes_1ef3de",
+      "ec2_disk_write_bytes_c0d644",
+      "ec2_network_in_257a54",
+      "ec2_network_in_5abac7",
+      "grok_asg_anomaly",
+      "iio_us-east-1_i-a2eb1cd9_NetworkIn",
+      "rds_cpu_utilization_cc0c53"
+    ],
+    "held_out": [
+      "ec2_cpu_utilization_24ae8d",
+      "rds_cpu_utilization_e47b3b",
+      "elb_request_count_8c0756"
+    ],
+    "source": "real",
+    "normal_windows": 49698,
+    "sklearn_version": "1.10.0",
+    "created_at": "2026-12-24T04:18:51+00:00"
+  },
+  "nab_heldout": {
+    "zscore_only": {
+      "precision": 0.119,
+      "recall": 0.6667,
+      "f1": 0.202
+    },
+    "zscore_live_iforest": {
+      "precision": 0.2174,
+      "recall": 0.6667,
+      "f1": 0.3279
+    },
+    "zscore_live_iforest_pretrained": {
+      "precision": 0.2358,
+      "recall": 0.6667,
+      "f1": 0.3484
+    }
+  },
+  "graph_embeddings": {
+    "model": "BAAI/bge-small-en-v1.5",
+    "nodes": 28,
+    "dims": 384,
+    "queries": 17,
+    "recall_at_5": {
+      "semantic_tfidf": 0.549,
+      "semantic_dense": 0.7059,
+      "rrf_with_tfidf": 0.8039,
+      "rrf_with_dense": 0.7843
+    },
+    "dense_backend_active": "dense:BAAI/bge-small-en-v1.5"
+  }
+}

@@ -1,0 +1,6 @@
+# Optional ML extras (not needed to run ZERON; it falls back gracefully without them)
+#   sentence-transformers -> dense GraphRAG semantic_score from models/graph_embeddings.npz (BAAI/bge-small-en-v1.5)
+#   faster-whisper        -> local speech-to-text for Copilot voice queries (.webm/.wav)
+-r requirements.txt
+sentence-transformers>=3.0
+faster-whisper>=1.0
