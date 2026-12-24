@@ -2,7 +2,28 @@
 
 **ZERON** is a self-contained AI Systems Engineering backend & orchestrator for zero-downtime incident detection, AST-grounded root-cause localization, adversarial safety verification, hybrid GraphRAG retrieval, multimodal voice/text copilot triage, and human-in-the-loop self-healing.
 
+<p align="center">
+  <a href="https://zeron-9s54.onrender.com"><img alt="Live demo" src="https://img.shields.io/badge/live%20demo-zeron--9s54.onrender.com-06b6d4?style=for-the-badge&logo=render&logoColor=white"></a>
+  <a href="https://zeron-9s54.onrender.com/docs"><img alt="API docs" src="https://img.shields.io/badge/API-Swagger%20docs-8b5cf6?style=for-the-badge&logo=swagger&logoColor=white"></a>
+  <a href="https://github.com/raagul-vc/zeron/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/raagul-vc/zeron/ci.yml?branch=main&style=for-the-badge&label=CI"></a>
+</p>
+
 **Live demo:** https://zeron-9s54.onrender.com · API docs: https://zeron-9s54.onrender.com/docs (free instance: the first visit after it has been idle takes about a minute to wake up)
+
+![War Room: multi-agent pipeline, live agent feed and the AST-grounded patch gate](docs/screenshots/war-room.png)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/graphrag.png" alt="GraphRAG explorer"><br><b>GraphRAG explorer</b>: blast-radius knowledge graph, hybrid RRF search with per-signal scores, node inspector</td>
+    <td width="50%"><img src="docs/screenshots/real-datasets.png" alt="Real-dataset benchmarks"><br><b>Real-data benchmarks</b>: NAB anomaly detection (event-level F1) and Loghub template clustering</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/llmops.png" alt="LLMOps evals"><br><b>LLMOps</b>: MTTD, router savings, citation faithfulness, 4-scenario benchmark eval</td>
+    <td width="50%"><img src="docs/screenshots/command-palette.png" alt="Command palette"><br><b>Command palette</b> (<kbd>Ctrl</kbd>+<kbd>K</kbd>): inject faults, approve, download postmortems, run evals; <kbd>1</kbd>–<kbd>4</kbd> switch tabs</td>
+  </tr>
+</table>
+
+**Try it:** open the live demo → pick a scenario → **Inject Fault** → watch the agents stream in the War Room → **Approve & Heal** → download the postmortem.
 
 Designed to connect directly with a React / Lovable War-Room frontend (`http://localhost:5173`) and includes an integrated dark tactical War-Room UI (`frontend/`) plus interactive Swagger docs at `http://127.0.0.1:8000/docs`.
 
