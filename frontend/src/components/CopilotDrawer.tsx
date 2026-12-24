@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Bot, Database, Mic, MicOff, Send, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, AudioLines, Bot, Database, Mic, Send, Square, X } from 'lucide-react';
 import { api } from '../api';
 import type { CopilotAskResponse } from '../types';
 
@@ -16,11 +16,52 @@ const QUICK_CHIPS = [
   'Which recent git commit broke checkout-service?',
 ];
 
+const MAX_RECORD_MS = 15000;
+
+type SpeechRecognitionLike = {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+function speechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
+  const w = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+function pickAudioMime(): { mime: string; ext: string } {
+  const candidates: Array<[string, string]> = [
+    ['audio/webm;codecs=opus', 'webm'],
+    ['audio/webm', 'webm'],
+    ['audio/ogg;codecs=opus', 'ogg'],
+    ['audio/mp4', 'mp4'],
+  ];
+  for (const [mime, ext] of candidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(mime)) return { mime, ext };
+  }
+  return { mime: '', ext: 'webm' };
+}
+
 export function CopilotDrawer({ open, onClose, incidentId, prefillQuery }: Props) {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
-  const [listening, setListening] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<CopilotAskResponse[]>([]);
+
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const speechRef = useRef<SpeechRecognitionLike | null>(null);
+  const speechTextRef = useRef('');
+  const timersRef = useRef<number[]>([]);
 
   useEffect(() => {
     if (prefillQuery && open) {
@@ -30,47 +71,61 @@ export function CopilotDrawer({ open, onClose, incidentId, prefillQuery }: Props
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillQuery]);
 
+  // Release the microphone if the drawer unmounts mid-recording.
+  useEffect(() => () => stopRecording(true), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const clearTimers = () => {
+    timersRef.current.forEach((t) => window.clearInterval(t));
+    timersRef.current = [];
+  };
+
   const submitQuery = async (textOverride?: string) => {
     const q = (textOverride ?? query).trim();
     if (!q || loading) return;
     setLoading(true);
+    setError(null);
     try {
       const resp = await api.askCopilot(q, incidentId);
       setHistory((prev) => [resp, ...prev]);
       if (!textOverride) setQuery('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
   };
 
-  const toggleVoiceMic = () => {
-    const win = window as unknown as {
-      SpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-        onend: () => void;
-        start: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-        onend: () => void;
-        start: () => void;
-      };
-    };
-    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      const fallback = 'Which service has the highest p95 latency?';
-      setQuery(fallback);
-      void submitQuery(fallback);
+  const submitAudio = async (blob: Blob, ext: string) => {
+    const fallback = speechTextRef.current.trim();
+    setLoading(true);
+    setError(null);
+    try {
+      const resp = await api.askCopilotAudio(blob, `voice.${ext}`, fallback || undefined, incidentId);
+      setHistory((prev) => [resp, ...prev]);
+      setQuery('');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(
+        msg.startsWith('422')
+          ? 'No speech-to-text available on the server and the browser gave no transcript. Type your question instead.'
+          : msg
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  /** Web Speech only (no MediaRecorder): transcribe in the browser and send as text. */
+  const startWebSpeechOnly = () => {
+    const Ctor = speechRecognitionCtor();
+    if (!Ctor) {
+      setError('Voice input is not supported in this browser. Type your question instead.');
       return;
     }
-    const rec = new SpeechRec();
+    const rec = new Ctor();
     rec.lang = 'en-US';
     rec.interimResults = false;
-    setListening(true);
+    rec.continuous = false;
     rec.onresult = (ev) => {
       const spoken = ev.results?.[0]?.[0]?.transcript || '';
       if (spoken) {
@@ -78,8 +133,96 @@ export function CopilotDrawer({ open, onClose, incidentId, prefillQuery }: Props
         void submitQuery(spoken);
       }
     };
-    rec.onend = () => setListening(false);
+    rec.onerror = () => setError('Speech recognition failed. Type your question instead.');
+    rec.onend = () => setRecording(false);
+    speechRef.current = rec;
+    setRecording(true);
     rec.start();
+  };
+
+  const startRecording = async () => {
+    setError(null);
+    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      startWebSpeechOnly();
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setError('Microphone permission denied.');
+      return;
+    }
+    const { mime, ext } = pickAudioMime();
+    const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = (ev) => ev.data.size > 0 && chunks.push(ev.data);
+    recorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      clearTimers();
+      setRecording(false);
+      const blob = new Blob(chunks, { type: mime || 'audio/webm' });
+      if (blob.size > 0 && !(recorder as MediaRecorder & { _cancelled?: boolean })._cancelled) {
+        void submitAudio(blob, ext);
+      }
+    };
+
+    // Parallel browser transcript, sent along as the fallback 'query' text.
+    speechTextRef.current = '';
+    const Ctor = speechRecognitionCtor();
+    if (Ctor) {
+      try {
+        const rec = new Ctor();
+        rec.lang = 'en-US';
+        rec.interimResults = false;
+        rec.continuous = true;
+        rec.onresult = (ev) => {
+          speechTextRef.current = Array.from(ev.results as ArrayLike<ArrayLike<{ transcript: string }>>)
+            .map((r) => r[0]?.transcript || '')
+            .join(' ');
+        };
+        rec.onerror = () => undefined;
+        rec.onend = null;
+        rec.start();
+        speechRef.current = rec;
+      } catch {
+        speechRef.current = null;
+      }
+    }
+
+    recorderRef.current = recorder;
+    recorder.start();
+    setRecording(true);
+    setElapsed(0);
+    const t0 = Date.now();
+    timersRef.current.push(
+      window.setInterval(() => {
+        const ms = Date.now() - t0;
+        setElapsed(Math.floor(ms / 1000));
+        if (ms >= MAX_RECORD_MS) stopRecording();
+      }, 250)
+    );
+  };
+
+  function stopRecording(cancel = false) {
+    const rec = recorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      if (cancel) (rec as MediaRecorder & { _cancelled?: boolean })._cancelled = true;
+      rec.stop();
+    }
+    recorderRef.current = null;
+    try {
+      speechRef.current?.stop();
+    } catch {
+      /* already stopped */
+    }
+    speechRef.current = null;
+    clearTimers();
+  }
+
+  const toggleVoice = () => {
+    if (recording) stopRecording();
+    else void startRecording();
   };
 
   if (!open) return null;
@@ -107,16 +250,32 @@ export function CopilotDrawer({ open, onClose, incidentId, prefillQuery }: Props
             placeholder="Ask about latency, commits, postmortems..."
           />
           <button
-            className={`btn ${listening ? 'btn-chaos' : ''}`}
-            onClick={toggleVoiceMic}
-            title="Voice query (Web Speech API)"
+            className={`btn ${recording ? 'btn-chaos recording-pulse' : ''}`}
+            onClick={toggleVoice}
+            disabled={loading && !recording}
+            title={recording ? 'Stop and send' : 'Voice query (records audio for Whisper; browser speech as fallback)'}
+            aria-label={recording ? 'Stop recording' : 'Start voice query'}
           >
-            {listening ? <MicOff size={15} /> : <Mic size={15} />}
+            {recording ? <Square size={14} /> : <Mic size={15} />}
           </button>
           <button className="btn btn-cyan" onClick={() => void submitQuery()} disabled={loading}>
             <Send size={14} />
           </button>
         </div>
+
+        {recording && (
+          <div className="mono" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--red, #f87171)' }}>
+            <span className="rec-dot" /> Recording… {elapsed}s / {MAX_RECORD_MS / 1000}s — click ■ to send
+          </div>
+        )}
+        {loading && !recording && (
+          <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>Thinking…</div>
+        )}
+        {error && (
+          <div className="mono" role="alert" style={{ display: 'flex', gap: 6, alignItems: 'flex-start', fontSize: 11, color: '#fbbf24' }}>
+            <AlertTriangle size={12} style={{ flexShrink: 0, marginTop: 1 }} /> <span>{error}</span>
+          </div>
+        )}
 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {QUICK_CHIPS.map((chip) => (
@@ -142,10 +301,18 @@ export function CopilotDrawer({ open, onClose, incidentId, prefillQuery }: Props
         {history.map((item, idx) => (
           <div key={idx} className="panel" style={{ padding: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-              <span className="mono" style={{ fontSize: 11, color: 'var(--cyan)' }}>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--cyan)', minWidth: 0, overflowWrap: 'anywhere' }}>
                 Q: {item.query}
               </span>
-              <span className="badge">{item.latency_ms}ms</span>
+              <span style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                {item.transcribed_from_audio && (
+                  <span className="badge cyan" title="Server-side speech-to-text (Whisper)">
+                    <AudioLines size={10} style={{ marginRight: 3, verticalAlign: -1 }} />
+                    Transcribed from audio
+                  </span>
+                )}
+                <span className="badge">{item.latency_ms}ms</span>
+              </span>
             </div>
 
             <div style={{ fontSize: 13, lineHeight: 1.55, whiteSpace: 'pre-wrap', marginBottom: 10 }}>

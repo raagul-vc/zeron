@@ -217,6 +217,36 @@ export interface EvalRunResult {
   avg_mttd_ms: number;
   model_router_cost_savings_pct: number;
   scenario_results: ScenarioEvalResult[];
+  llm_mode?: string | null;
+  real_datasets?: RealDatasetMetrics | null;
+}
+
+export interface LoghubBenchmarkRow {
+  dataset: string;
+  source: 'real' | 'fixture' | string;
+  lines: number;
+  ground_truth_templates: number;
+  clusters: number;
+  compression_ratio: number;
+  purity: number;
+  adjusted_rand_index: number;
+  top_cluster_purity: number;
+}
+
+export interface RealDatasetMetrics {
+  nab_source?: 'real' | 'fixture' | 'mixed' | string | null;
+  nab_best_variant?: string | null;
+  nab_precision?: number | null;
+  nab_recall?: number | null;
+  nab_f1?: number | null;
+  loghub_source?: string | null;
+  loghub_compression_ratio?: number | null;
+  loghub_purity?: number | null;
+  loghub_top_cluster_purity?: number | null;
+  nab_variants: Record<string, { precision: number; recall: number; f1: number }>;
+  loghub_datasets: LoghubBenchmarkRow[];
+  generated_at?: string | null;
+  error?: string | null;
 }
 
 export interface LLMOpsMetricsResponse {

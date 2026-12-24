@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Cpu, Play, ShieldAlert, Timer, TrendingDown } from 'lucide-react';
 import type { LLMOpsMetricsResponse } from '../types';
+import { RealDatasetPanel } from './RealDatasetPanel';
 
 interface Props {
   metrics: LLMOpsMetricsResponse | null;
@@ -99,7 +100,7 @@ export function LLMOpsView({ metrics, onRunEval }: Props) {
           </div>
           <button className="btn btn-heal" onClick={() => void triggerEval()} disabled={runningEval}>
             <Play size={14} />
-            {runningEval ? 'Running 4 Scenarios...' : 'Run Benchmark Eval'}
+            {runningEval ? 'Running scenarios + NAB/Loghub...' : 'Run Benchmark Eval'}
           </button>
         </div>
 
@@ -151,6 +152,9 @@ export function LLMOpsView({ metrics, onRunEval }: Props) {
           </div>
         )}
       </div>
+
+      {/* Real public datasets: NAB anomaly windows + Loghub templates */}
+      <RealDatasetPanel data={metrics.latest_eval?.real_datasets} llmMode={metrics.latest_eval?.llm_mode} />
 
       {/* OTel Agent Span Breakdown */}
       <div className="panel">

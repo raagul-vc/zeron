@@ -81,6 +81,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ query, incident_id: incidentId || null, service: service || null }),
     }),
+  /** Voice query: recorded audio (webm/wav) + optional browser (Web Speech) transcript as fallback text. */
+  askCopilotAudio: async (audio: Blob, filename: string, fallbackText?: string, incidentId?: string | null) => {
+    const form = new FormData();
+    form.append('audio', audio, filename);
+    if (fallbackText) form.append('query', fallbackText);
+    if (incidentId) form.append('incident_id', incidentId);
+    // No Content-Type header: the browser sets the multipart boundary.
+    const res = await fetch(`${API_BASE}/api/copilot/ask`, { method: 'POST', body: form });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`${res.status} ${res.statusText}: ${text}`);
+    }
+    return (await res.json()) as CopilotAskResponse;
+  },
+  postmortemUrl: (incidentId: string) => `${API_BASE}/api/incidents/${encodeURIComponent(incidentId)}/postmortem.md`,
   getModelInfo: () => requestJson<ModelInfo>('/api/model/info'),
   runPlayground: (prompt: string, tier: PlaygroundTier, maxTokens = 700) =>
     requestJson<PlaygroundResponse>('/api/model/playground', {

@@ -5,6 +5,7 @@ import {
   BrainCircuit,
   CheckCircle2,
   Clock3,
+  Download,
   DollarSign,
   Gauge,
   Radio,
@@ -16,6 +17,7 @@ import {
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
+import { api } from '../api';
 import type {
   AgentStepTrace,
   GraphResponse,
@@ -778,7 +780,19 @@ export function WarRoomView({
                         </div>
                       </div>
                     </div>
-                    <span className="badge emerald">MTTR {incident.mttr_seconds}s</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className="badge emerald">MTTR {incident.mttr_seconds}s</span>
+                      <a
+                        className="btn btn-cyan"
+                        href={api.postmortemUrl(incident.id)}
+                        download={`${incident.id}-postmortem.md`}
+                        title="Timeline, MTTD/MTTR, blast radius, AST culprit, critic report, applied diff, citations"
+                        style={{ textDecoration: 'none' }}
+                      >
+                        <Download size={14} />
+                        Download Postmortem (.md)
+                      </a>
+                    </div>
                   </div>
                 ) : (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
