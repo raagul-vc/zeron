@@ -4,8 +4,9 @@ Default: Qwen2.5-Coder-1.5B-Instruct in 4-bit NF4 + LoRA r=16 on all projections
 tokens only. Fits a 4 GB laptop GPU (RTX 3050) with gradient checkpointing.
 
 Usage (training venv, see training/requirements-train.txt):
-    python scripts/export_sre_dataset.py --variants 12
-    python training/train_local.py                       # -> training/outputs/zeron-sre-lora
+    python scripts/ingest_real_datasets.py               # real-data master corpus (or export_sre_dataset.py)
+    python training/train_local.py --data data/zeron_sre_master_train.jsonl \
+        --val-data data/zeron_sre_master_val.jsonl --epochs 2   # -> training/outputs/zeron-sre-lora
 """
 
 from __future__ import annotations
@@ -108,8 +109,9 @@ def main() -> None:
     ap.add_argument("--grad-accum", type=int, default=8)
     ap.add_argument("--max-len", type=int, default=3072)
     ap.add_argument("--val-frac", type=float, default=0.1)
+    ap.add_argument("--val-data", type=Path, default=None,
+                    help="separate validation JSONL (e.g. data/zeron_sre_master_val.jsonl); skips the internal split")
     ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--fresh", action="store_true", help="ignore existing checkpoints and start over")
     args = ap.parse_args()
 
     assert torch.cuda.is_available(), "CUDA GPU required"
@@ -117,7 +119,10 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
 
     records = load_records(args.data)
-    train_recs, val_recs = stratified_split(records, args.val_frac, args.seed)
+    if args.val_data:
+        train_recs, val_recs = records, load_records(args.val_data)
+    else:
+        train_recs, val_recs = stratified_split(records, args.val_frac, args.seed)
     with (args.out / "val.jsonl").open("w", encoding="utf-8", newline="\n") as fh:
         for r in val_recs:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
@@ -181,7 +186,10 @@ def main() -> None:
             weight_decay=0.0,
             logging_steps=5,
             eval_strategy="epoch",
-            save_strategy="epoch",  # resumable: an interrupted run continues from the last epoch
+            # Per-epoch adapter snapshots only: serialising the paged 8-bit optimizer state
+            # (optimizer.pt) can stall indefinitely on Windows/OneDrive folders.
+            save_strategy="epoch",
+            save_only_model=True,
             save_total_limit=1,
             bf16=bf16,
             fp16=not bf16,
@@ -198,12 +206,8 @@ def main() -> None:
         data_collator=make_collator(tokenizer.pad_token_id),
     )
 
-    ckpt_dir = args.out / "checkpoints"
-    has_ckpt = ckpt_dir.exists() and any(p.name.startswith("checkpoint-") for p in ckpt_dir.iterdir())
-    resume = has_ckpt and not args.fresh
-    print(f"resume_from_checkpoint={resume}", flush=True)
     t0 = time.time()
-    result = trainer.train(resume_from_checkpoint=True if resume else None)
+    result = trainer.train()
     final_eval = trainer.evaluate()
     elapsed = time.time() - t0
 

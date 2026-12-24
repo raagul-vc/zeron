@@ -40,8 +40,30 @@ KEY_FIELDS = {
     "runtime_telemetry": "suspected_root_service",
     "runtime_code_archaeologist": "suspected_commit_id",
     "runtime_mitigation": None,
+    # real-data tasks (scripts/ingest_real_datasets.py)
+    "real_log_triage": "event_template",
+    "real_log_burst_summary": "cluster_count",
+    "real_anomaly_window": "is_anomalous",
+    "real_bug_localization_fix": "file_path",
+    "real_critic_review": "passed",
 }
 PATCH_TASKS = {"root_cause", "runtime_code_archaeologist"}
+DIFF_TASKS = {"real_bug_localization_fix"}
+
+
+def _diff_parses(diff: Any) -> bool:
+    """Added lines of a unified diff, dedented, are valid Python (ast.parse)."""
+    import ast
+    import textwrap
+
+    if not isinstance(diff, str) or "+" not in diff:
+        return False
+    added = [ln[1:] for ln in diff.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
+    try:
+        ast.parse(textwrap.dedent("\n".join(added)))
+        return True
+    except SyntaxError:
+        return False
 
 
 def _patch_safe(pred: dict[str, Any], target: dict[str, Any]) -> bool:
@@ -81,6 +103,9 @@ def score(model: ZeronModel, records: list[dict[str, Any]], label: str, samples_
                 s["key_field"] += bool(isinstance(pred.get("root_cause_summary"), str) and len(pred["root_cause_summary"]) > 30)
             else:
                 s["key_field"] += pred.get(key) == target.get(key)
+            if task in DIFF_TASKS:
+                s["diff_ast_ok"] += _diff_parses(pred.get("fix_diff"))
+                s["function_match"] += pred.get("function_name") == target.get("function_name")
             if task in PATCH_TASKS:
                 s["patch_safe"] += _patch_safe(pred, target)
                 s["exact_patch"] += (pred.get("candidate_patch_code") or "").strip() == target["candidate_patch_code"].strip()
@@ -97,6 +122,9 @@ def score(model: ZeronModel, records: list[dict[str, Any]], label: str, samples_
     for task, s in sorted(stats.items()):
         n = s["n"]
         row = {"n": int(n), "json_valid_pct": round(100 * s["json_valid"] / n, 1), "key_field_pct": round(100 * s["key_field"] / n, 1)}
+        if task in DIFF_TASKS:
+            row["diff_ast_parse_pct"] = round(100 * s["diff_ast_ok"] / n, 1)
+            row["function_match_pct"] = round(100 * s["function_match"] / n, 1)
         if task in PATCH_TASKS:
             row["patch_safe_pct"] = round(100 * s["patch_safe"] / n, 1)
             row["exact_patch_pct"] = round(100 * s["exact_patch"] / n, 1)
@@ -120,12 +148,22 @@ def main() -> None:
     ap.add_argument("--precision", default="4bit", choices=["4bit", "fp16"])
     ap.add_argument("--skip-base", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--per-task", type=int, default=0, help="evaluate at most N samples per task family")
     args = ap.parse_args()
 
     meta = json.loads((args.adapter / "train_meta.json").read_text(encoding="utf-8"))
     base = meta["base_model"]
     with (args.adapter / "val.jsonl").open(encoding="utf-8") as fh:
         records = [json.loads(line) for line in fh if line.strip()]
+    if args.per_task:
+        seen: dict[str, int] = defaultdict(int)
+        kept = []
+        for r in records:
+            t = r["metadata"]["task"]
+            if seen[t] < args.per_task:
+                seen[t] += 1
+                kept.append(r)
+        records = kept
     if args.limit:
         records = records[: args.limit]
 
