@@ -24,7 +24,9 @@ COPY models /app/models
 COPY --from=frontend-builder /frontend/dist /app/frontend/dist
 COPY .env.example /app/.env.example
 
-RUN mkdir -p /app/data/datasets
+# Runtime state (SQLite, knowledge graph, datasets) and the self-healing sandbox are written at
+# runtime. Some hosts (e.g. Hugging Face Spaces) run the container as a non-root user (UID 1000).
+RUN mkdir -p /app/data/datasets && chmod -R a+rwX /app/data /app/sandbox
 
 EXPOSE 8000
 

@@ -1,20 +1,19 @@
 # Render Blueprint: https://render.com/docs/blueprint-spec
-# New -> Blueprint -> pick this repo. Builds the Dockerfile (React UI + FastAPI) and keeps SQLite,
-# the knowledge graph and downloaded datasets on a persistent disk.
+# Dashboard -> New -> Blueprint -> pick this repo. Free plan, $0:
+#   * builds the Dockerfile (React UI + FastAPI on one port, $PORT honoured)
+#   * no persistent disk on the free plan: SQLite / knowledge graph live in /app/data and are
+#     re-seeded on every start (incidents reset when the instance restarts or redeploys)
+#   * free instances sleep after ~15 min without traffic; the first request wakes them (~1 min)
 services:
   - type: web
     name: zeron
     runtime: docker
+    plan: free
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    plan: starter            # persistent disks need a paid instance type
     region: oregon
     healthCheckPath: /api/health
     autoDeploy: true
-    disk:
-      name: zeron-data
-      mountPath: /app/data
-      sizeGB: 1
     envVars:
       - key: ZERON_ENV
         value: production
@@ -28,13 +27,9 @@ services:
         value: /app/data/datasets
       - key: TELEMETRY_INTERVAL_SECONDS
         value: "2.0"
-      # Optional — leave unset to run in deterministic offline mode at $0.
+      # Optional - leave unset to run in deterministic offline mode at $0.
       - key: LOCAL_LLM_BASE_URL       # e.g. https://<id>.ngrok-free.app/v1 from the Colab notebook
         sync: false
-      - key: LOCAL_FAST_MODEL
-        value: zeron-sre-v2
-      - key: LOCAL_REASONING_MODEL
-        value: zeron-sre-v2
       - key: OPENAI_API_KEY
         sync: false
       - key: ANTHROPIC_API_KEY

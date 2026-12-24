@@ -106,13 +106,30 @@ pip install -r backend/requirements.txt && uvicorn backend.app.main:app --host 1
   docker compose exec ollama ollama create zeron-sre-v2 -f /zeron-models/Modelfile   # GGUF + Modelfile in training/export/
   ```
 
-### Deploy to Render
+### Deploy for free (public HTTPS link)
 
-[`render.yaml`](render.yaml) is a Render Blueprint: in the Render dashboard choose **New → Blueprint** and pick
-this repository. It builds the Dockerfile (React UI + API on one port), health-checks `/api/health`, and mounts a
-1 GB persistent disk at `/app/data` for SQLite, the knowledge graph and downloaded datasets. Persistent disks need a
-paid instance type. Set `LOCAL_LLM_BASE_URL` (for example the Colab ngrok URL) or an API key as a secret
-environment variable to use a model; without one ZERON runs in deterministic offline mode.
+The same Docker image runs on any container host; it listens on `$PORT` (default `8000`), seeds its SQLite
+database and knowledge graph on start, and needs no API keys (deterministic offline mode at $0).
+
+**Hugging Face Spaces (recommended: 2 vCPU / 16 GB free)**
+
+```bash
+pip install huggingface_hub
+hf auth login                          # token with "write" scope from huggingface.co/settings/tokens
+python scripts/deploy_hf_space.py      # creates <user>/zeron, uploads, waits for the build
+python scripts/verify_deployment.py https://<user>-zeron.hf.space
+```
+
+The Space card comes from [`deploy/hf_space/README.md`](deploy/hf_space/README.md). The upload includes
+`models/` (the NAB IsolationForest and graph embeddings, if trained), so the cloud detector uses the pretrained model.
+
+**Render (free plan)**: in the Render dashboard choose **New → Blueprint** and pick this repository;
+[`render.yaml`](render.yaml) builds the Dockerfile and health-checks `/api/health`. Free instances have no
+persistent disk (incidents reset on restart) and sleep after ~15 minutes idle; the first request wakes them in about a minute.
+
+Without the raw datasets, `POST /api/llmops/run-eval` reports the recorded real-data benchmark from
+`models/real_benchmarks_published.json` (shown as *published real-data run* in the LLMOps tab) instead of fixture numbers.
+`scripts/verify_deployment.py` checks `/`, `/docs`, `/api/health`, then injects `bad_commit`, approves it and confirms it healed.
 
 ## Train & Deploy the Fine-Tuned Model on Your Own GPU
 
