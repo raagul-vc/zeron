@@ -164,7 +164,7 @@ def test_rrf_graphrag_scoring_and_sqlite_persistence(isolated_settings: Settings
         assert ops_after_restart["guardrail_interceptions"] >= 1
 
 
-def test_full_end_to_end_live_remediation_copilot_sql_and_benchmark_eval(client: TestClient):
+def test_full_end_to_end_live_remediation_copilot_sql_and_benchmark_eval(client: TestClient, monkeypatch):
     # 1. Inject bad_commit -> enables live FAULT_N_PLUS_ONE_ENABLED in sandbox/services/checkout_service.py
     inject = client.post("/api/chaos/inject", json={"scenario": "bad_commit", "auto_investigate": True})
     assert inject.status_code == 200
@@ -186,13 +186,26 @@ def test_full_end_to_end_live_remediation_copilot_sql_and_benchmark_eval(client:
     assert len(d1["graph_hits"]) >= 1
     assert len(d1["citations"]) >= 1
 
-    q_audio = client.post(
-        "/api/copilot/ask",
-        data={"incident_id": inc_id},
-        files={"audio": ("voice.wav", b"RIFF0000WAVEfmt ", "audio/wav")},
-    )
+    # Voice: server-side transcript wins and is flagged; browser text is the fallback; neither -> 422
+    async def fake_transcribe(raw: bytes, filename: str, key: str):
+        assert filename.endswith(".webm") and raw.startswith(b"\x1aE")
+        return "Which service has the highest p95 latency?"
+
+    monkeypatch.setattr("backend.app.main.transcribe_audio_bytes", fake_transcribe)
+    webm = ("voice.webm", b"\x1aE\xdf\xa3fake-webm", "audio/webm")
+    q_audio = client.post("/api/copilot/ask", data={"incident_id": inc_id}, files={"audio": webm})
     assert q_audio.status_code == 200
     assert q_audio.json()["transcribed_from_audio"] is True
+    assert q_audio.json()["query"] == "Which service has the highest p95 latency?"
+
+    async def no_backend(raw: bytes, filename: str, key: str):
+        return None
+
+    monkeypatch.setattr("backend.app.main.transcribe_audio_bytes", no_backend)
+    q_text = client.post("/api/copilot/ask", data={"incident_id": inc_id, "query": "show p95 latency"},
+                         files={"audio": webm})
+    assert q_text.status_code == 200 and q_text.json()["transcribed_from_audio"] is False
+    assert client.post("/api/copilot/ask", data={"incident_id": inc_id}, files={"audio": webm}).status_code == 422
 
     # 3. Approve & Self-Heal -> applies live remediation to sandbox/services/checkout_service.py!
     heal = client.post(f"/api/incidents/{inc_id}/approve", json={"approved_by": "lead-sre@zeron.ai"})
