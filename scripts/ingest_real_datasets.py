@@ -57,6 +57,7 @@ from backend.app.evals.real_benchmarks import (  # noqa: E402
     NAB_EVAL_FILES,
     NAB_LABELS,
     headline_metrics,
+    publish_report,
     load_loghub,
     load_nab_series,
     nab_label_windows,
@@ -627,6 +628,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("\nBenchmarking detection layer on real datasets ...")
         pre = args.pretrained if args.pretrained and args.pretrained.exists() else None
         report = run_real_benchmarks(DATASETS_DIR, pre)
+        if pre and publish_report(report):
+            print("  published -> models/real_benchmarks_published.json")
         result["benchmarks"] = headline_metrics(report)
         nab = report["nab"]
         print(f"  NAB ({nab['source']}):")

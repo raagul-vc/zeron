@@ -52,6 +52,8 @@ class Settings:
     graph_embeddings_path: Optional[Path] = None
     # Real public datasets cached by scripts/ingest_real_datasets.py (None -> <repo>/data/datasets)
     datasets_dir: Optional[Path] = None
+    # Recorded real-data benchmark served when the datasets are not downloaded (cloud deploys)
+    published_benchmarks_path: Optional[Path] = None
 
     @property
     def llm_mode(self) -> str:
@@ -100,6 +102,9 @@ def get_settings() -> Settings:
         anomaly_model_path=_optional_path("ZERON_ANOMALY_MODEL", ROOT_DIR / "models" / "anomaly_iforest.joblib"),
         graph_embeddings_path=_optional_path("ZERON_GRAPH_EMBEDDINGS", ROOT_DIR / "models" / "graph_embeddings.npz"),
         datasets_dir=Path(os.getenv("ZERON_DATASETS_DIR", str(ROOT_DIR / "data" / "datasets"))),
+        published_benchmarks_path=_optional_path(
+            "ZERON_PUBLISHED_BENCHMARKS", ROOT_DIR / "models" / "real_benchmarks_published.json"
+        ),
     )
     s.ensure_dirs()
     return s

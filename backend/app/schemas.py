@@ -288,6 +288,9 @@ class RealDatasetMetrics(BaseModel):
     nab_variants: dict[str, dict[str, float]] = Field(default_factory=dict)
     loghub_datasets: list[dict[str, Any]] = Field(default_factory=list)
     generated_at: Optional[str] = None
+    # True when served from models/real_benchmarks_published.json (a recorded run on the real
+    # datasets) because this deployment does not have the raw datasets downloaded.
+    published: bool = False
     error: Optional[str] = None
 
 

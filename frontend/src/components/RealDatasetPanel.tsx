@@ -48,6 +48,14 @@ export function RealDatasetPanel({ data, llmMode }: { data?: RealDatasetMetrics 
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           {llmMode && <span className="badge">llm_mode: {llmMode}</span>}
+          {data?.published && (
+            <span
+              className="badge cyan"
+              title="This deployment has no raw datasets downloaded; showing the recorded run on the real NAB/Loghub data"
+            >
+              published real-data run
+            </span>
+          )}
           {data?.generated_at && data.generated_at !== 'test' && (
             <span className="badge" title="Benchmark is cached until the datasets or models change">
               {new Date(data.generated_at).toLocaleString()}

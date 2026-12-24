@@ -293,3 +293,23 @@ def test_master_training_notebook_is_valid():
                    "IsolationForest", "anomaly_iforest.joblib", "BAAI/bge-small-en-v1.5", "graph_embeddings.npz",
                    "Recall@5", "pyngrok", "ast.parse"):
         assert needle in text, needle
+
+
+def test_published_real_benchmark_is_served_when_datasets_are_absent(tmp_path: Path):
+    report = {
+        "generated_at": "2026-12-24T04:24:45+00:00",
+        "fingerprint": "abc",
+        "nab": {"source": "real", "best_variant": "zscore_only", "pretrained_model": "C:/somewhere/private/x.joblib",
+                "aggregate": {"zscore_only": {"precision": 0.5, "recall": 0.5, "f1": 0.5}}},
+        "loghub": {"source": "real", "datasets": [], "mean_compression_ratio": 0.97, "mean_purity": 0.93,
+                   "mean_top_cluster_purity": 1.0},
+    }
+    path = tmp_path / "published.json"
+    assert rb.publish_report({**report, "nab": {**report["nab"], "source": "fixture"}}, path) is None
+    assert rb.publish_report(report, path) == path
+    text = path.read_text(encoding="utf-8")
+    assert "private" not in text and "fingerprint" not in text  # no local paths leak into deploys
+
+    served = runner.real_dataset_metrics(tmp_path / "no-datasets", None, path)
+    assert served.published and served.nab_source == "real" and served.nab_f1 == 0.5
+    assert served.loghub_compression_ratio == 0.97

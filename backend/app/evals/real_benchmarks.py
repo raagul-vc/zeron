@@ -447,6 +447,38 @@ def run_real_benchmarks(datasets_dir: Path = DATASETS_DIR, pretrained_path: Opti
     return report
 
 
+PUBLISHED_REPORT = ROOT_DIR / "models" / "real_benchmarks_published.json"
+
+
+def publish_report(report: dict[str, Any], path: Path = PUBLISHED_REPORT) -> Optional[Path]:
+    """Write a shareable copy of a benchmark run on *real* data (metrics only, no raw data,
+    no local paths). Deployments without the datasets serve it, tagged ``published: true``."""
+    if report.get("nab", {}).get("source") != "real" or report.get("loghub", {}).get("source") != "real":
+        return None
+    clean = json.loads(json.dumps(report))
+    if clean["nab"].get("pretrained_model"):
+        clean["nab"]["pretrained_model"] = "models/" + Path(clean["nab"]["pretrained_model"]).name
+    clean.pop("fingerprint", None)
+    clean["published"] = True
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(clean, indent=2), encoding="utf-8")
+    return path
+
+
+def load_published_report(path: Optional[Path]) -> Optional[dict[str, Any]]:
+    if not path or not Path(path).exists():
+        return None
+    try:
+        report = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return report if report.get("published") else None
+
+
+def has_real_nab_data(datasets_dir: Path = DATASETS_DIR) -> bool:
+    return (datasets_dir / "nab" / NAB_LABELS).exists()
+
+
 def headline_metrics(report: dict[str, Any]) -> dict[str, Any]:
     """Flat summary used by the eval API / LLMOps panel."""
     nab = report.get("nab", {})

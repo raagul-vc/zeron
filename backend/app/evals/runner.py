@@ -13,7 +13,13 @@ from backend.app.agents import GuardrailsEngine, IncidentOrchestrator, ModelRout
 from backend.app.anomaly import SCENARIO_SPECS, TelemetrySandbox
 from backend.app.config import Settings
 from backend.app.db import Database
-from backend.app.evals.real_benchmarks import DATASETS_DIR, headline_metrics, run_real_benchmarks
+from backend.app.evals.real_benchmarks import (
+    DATASETS_DIR,
+    has_real_nab_data,
+    headline_metrics,
+    load_published_report,
+    run_real_benchmarks,
+)
 from backend.app.graphrag import HybridGraphRAG
 from backend.app.schemas import (
     ChaosScenario,
@@ -28,10 +34,15 @@ _LOG = logging.getLogger("zeron.evals")
 
 
 def real_dataset_metrics(datasets_dir: Path = DATASETS_DIR,
-                         pretrained_path: Optional[Path] = None) -> RealDatasetMetrics:
-    """NAB + Loghub benchmark (cached on disk by input fingerprint; fixtures when data is absent)."""
+                         pretrained_path: Optional[Path] = None,
+                         published_path: Optional[Path] = None) -> RealDatasetMetrics:
+    """NAB + Loghub benchmark (cached on disk by input fingerprint; fixtures when data is absent).
+
+    Deployments without the raw datasets serve the published report of a real-data run instead
+    of fixture numbers, when one is shipped (``published=True``)."""
+    published = None if has_real_nab_data(datasets_dir) else load_published_report(published_path)
     try:
-        report = run_real_benchmarks(datasets_dir, pretrained_path)
+        report = published or run_real_benchmarks(datasets_dir, pretrained_path)
     except Exception as exc:  # never fail the scenario eval because of the dataset benchmark
         _LOG.warning("real-dataset benchmark failed: %s", exc)
         return RealDatasetMetrics(error=str(exc))
@@ -46,6 +57,7 @@ def real_dataset_metrics(datasets_dir: Path = DATASETS_DIR,
             for d in report.get("loghub", {}).get("datasets", [])
         ],
         generated_at=report.get("generated_at"),
+        published=bool(report.get("published")),
     )
 
 
@@ -154,7 +166,10 @@ async def run_benchmark_eval(live_db: Database, base_settings: Settings) -> Eval
         scenario_results=scenario_results,
         llm_mode=base_settings.llm_mode,
         real_datasets=await asyncio.to_thread(
-            real_dataset_metrics, base_settings.datasets_dir or DATASETS_DIR, base_settings.anomaly_model_path
+            real_dataset_metrics,
+            base_settings.datasets_dir or DATASETS_DIR,
+            base_settings.anomaly_model_path,
+            base_settings.published_benchmarks_path,
         ),
     )
     live_db.save_eval_run(result)

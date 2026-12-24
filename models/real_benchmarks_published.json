@@ -1,0 +1,215 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-24T04:24:45+00:00",
+  "runtime_sec": 353.49,
+  "nab": {
+    "dataset": "NAB realAWSCloudwatch",
+    "source": "real",
+    "metric": "event-level precision/recall/F1 vs NAB label windows (15% probation excluded)",
+    "series": [
+      {
+        "name": "ec2_cpu_utilization_24ae8d",
+        "source": "real",
+        "points": 4032,
+        "label_windows": 2,
+        "variants": {
+          "zscore_only": {
+            "events": 0,
+            "true_positive_events": 0,
+            "false_positive_events": 0,
+            "windows": 2,
+            "windows_detected": 0,
+            "flagged_points": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          "zscore_live_iforest": {
+            "events": 0,
+            "true_positive_events": 0,
+            "false_positive_events": 0,
+            "windows": 2,
+            "windows_detected": 0,
+            "flagged_points": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          "zscore_live_iforest_pretrained": {
+            "events": 0,
+            "true_positive_events": 0,
+            "false_positive_events": 0,
+            "windows": 2,
+            "windows_detected": 0,
+            "flagged_points": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          }
+        }
+      },
+      {
+        "name": "rds_cpu_utilization_e47b3b",
+        "source": "real",
+        "points": 4032,
+        "label_windows": 2,
+        "variants": {
+          "zscore_only": {
+            "events": 2,
+            "true_positive_events": 2,
+            "false_positive_events": 0,
+            "windows": 2,
+            "windows_detected": 2,
+            "flagged_points": 1011,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "zscore_live_iforest": {
+            "events": 3,
+            "true_positive_events": 3,
+            "false_positive_events": 0,
+            "windows": 2,
+            "windows_detected": 2,
+            "flagged_points": 1014,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "zscore_live_iforest_pretrained": {
+            "events": 3,
+            "true_positive_events": 3,
+            "false_positive_events": 0,
+            "windows": 2,
+            "windows_detected": 2,
+            "flagged_points": 1014,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        }
+      },
+      {
+        "name": "elb_request_count_8c0756",
+        "source": "real",
+        "points": 4032,
+        "label_windows": 2,
+        "variants": {
+          "zscore_only": {
+            "events": 208,
+            "true_positive_events": 23,
+            "false_positive_events": 185,
+            "windows": 2,
+            "windows_detected": 2,
+            "flagged_points": 324,
+            "precision": 0.1106,
+            "recall": 1.0,
+            "f1": 0.1991
+          },
+          "zscore_live_iforest": {
+            "events": 112,
+            "true_positive_events": 22,
+            "false_positive_events": 90,
+            "windows": 2,
+            "windows_detected": 2,
+            "flagged_points": 2232,
+            "precision": 0.1964,
+            "recall": 1.0,
+            "f1": 0.3284
+          },
+          "zscore_live_iforest_pretrained": {
+            "events": 103,
+            "true_positive_events": 22,
+            "false_positive_events": 81,
+            "windows": 2,
+            "windows_detected": 2,
+            "flagged_points": 2290,
+            "precision": 0.2136,
+            "recall": 1.0,
+            "f1": 0.352
+          }
+        }
+      }
+    ],
+    "aggregate": {
+      "zscore_only": {
+        "precision": 0.119,
+        "recall": 0.6667,
+        "f1": 0.202
+      },
+      "zscore_live_iforest": {
+        "precision": 0.2174,
+        "recall": 0.6667,
+        "f1": 0.3279
+      },
+      "zscore_live_iforest_pretrained": {
+        "precision": 0.2358,
+        "recall": 0.6667,
+        "f1": 0.3484
+      }
+    },
+    "best_variant": "zscore_live_iforest_pretrained",
+    "pretrained_model": "models/anomaly_iforest.joblib"
+  },
+  "loghub": {
+    "dataset": "Loghub 2k",
+    "source": "real",
+    "metric": "compression = 1 - clusters/lines; purity/ARI/V-measure vs Loghub EventId ground truth",
+    "datasets": [
+      {
+        "dataset": "Loghub HDFS_2k",
+        "name": "HDFS",
+        "source": "real",
+        "lines": 2000,
+        "ground_truth_templates": 14,
+        "clusters": 77,
+        "compression_ratio": 0.9615,
+        "war_room_compression_ratio": 0.997,
+        "purity": 0.9985,
+        "homogeneity": 0.9968,
+        "completeness": 0.8021,
+        "v_measure": 0.8889,
+        "adjusted_rand_index": 0.918,
+        "top_anomaly_cluster": {
+          "lines": 80,
+          "purity": 1.0,
+          "event_id": "E3",
+          "level": "WARN",
+          "sample": "10.251.30.85:50010:Got exception while serving blk_-2918118818249673980 to /10.251.90.64:"
+        },
+        "cluster_time_ms": 182.7
+      },
+      {
+        "dataset": "Loghub OpenStack_2k",
+        "name": "OpenStack",
+        "source": "real",
+        "lines": 2000,
+        "ground_truth_templates": 43,
+        "clusters": 54,
+        "compression_ratio": 0.973,
+        "war_room_compression_ratio": 0.997,
+        "purity": 0.8665,
+        "homogeneity": 0.8847,
+        "completeness": 0.8492,
+        "v_measure": 0.8666,
+        "adjusted_rand_index": 0.6803,
+        "top_anomaly_cluster": {
+          "lines": 30,
+          "purity": 1.0,
+          "event_id": "E42",
+          "level": "WARN",
+          "sample": "Unknown base file: /var/lib/nova/instances/_base/a489c868f0c37da93b76227c91bb03908ac0e742"
+        },
+        "cluster_time_ms": 64.3
+      }
+    ],
+    "mean_compression_ratio": 0.9672,
+    "mean_purity": 0.9325,
+    "mean_top_cluster_purity": 1.0
+  },
+  "licenses": {
+    "NAB": "AGPL-3.0 (data downloaded at runtime, not redistributed)",
+    "Loghub": "research use (data downloaded at runtime, not redistributed)"
+  },
+  "published": true
+}

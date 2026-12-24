@@ -48,6 +48,7 @@ from backend.app.evals.real_benchmarks import (  # noqa: E402
     load_nab_series,
     make_nab_fixture,
     nab_label_windows,
+    publish_report,
     run_real_benchmarks,
     score_events,
     NabSeries,
@@ -229,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         report["anomaly_model"] = train_anomaly_model(args.anomaly_out)
         print("benchmarking held-out NAB series with the full detector ...")
         bench = run_real_benchmarks(DATASETS_DIR, args.anomaly_out, use_cache=False)
+        publish_report(bench)
         report["nab_heldout"] = bench["nab"]["aggregate"]
         for v, m in bench["nab"]["aggregate"].items():
             print(f"  {v:<32} P={m['precision']:.3f} R={m['recall']:.3f} F1={m['f1']:.3f}")

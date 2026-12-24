@@ -246,6 +246,7 @@ export interface RealDatasetMetrics {
   nab_variants: Record<string, { precision: number; recall: number; f1: number }>;
   loghub_datasets: LoghubBenchmarkRow[];
   generated_at?: string | null;
+  published?: boolean;
   error?: string | null;
 }
 
