@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import random
 import re
@@ -10,6 +11,7 @@ import threading
 import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
@@ -31,6 +33,8 @@ from sandbox.services import (
     apply_live_remediation,
     get_sandbox_probe_snapshot,
 )
+
+_LOG = logging.getLogger("zeron.anomaly")
 
 # 6 Core Microservices
 SERVICES: list[dict[str, Any]] = [
@@ -198,12 +202,16 @@ SCENARIO_SPECS: dict[ChaosScenario, ScenarioSpec] = {
 }
 
 _MASK_RULES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b"), "<ID>"),  # UUID
+    (re.compile(r"\b(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{13,}\b"), "<ID>"),  # long hex ids (OpenStack)
     (re.compile(r"\b[0-9a-fA-F]{8,12}\b"), "<ID>"),
     (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"), "<IP>"),
     (re.compile(r"\b0x[0-9a-fA-F]+\b"), "<HEX>"),
     (re.compile(r"\bSKU-\d+\b"), "<SKU>"),
     (re.compile(r"\b\d+(?:\.\d+)?ms\b"), "<MS>"),
     (re.compile(r"\b\d+(?:\.\d+)?MB\b"), "<MB>"),
+    # digits glued to '_' / '-' (HDFS blk_-4465..., part-00012) but not to letters (v2, http2)
+    (re.compile(r"(?<![A-Za-z<>\d])-?\d+(?:\.\d+)?"), "<NUM>"),
     (re.compile(r"\b\d+(?:\.\d+)?\b"), "<NUM>"),
 ]
 
@@ -218,6 +226,39 @@ def normalize_log_template(msg: str) -> str:
 class LogPatternClusterer:
     """Template-normalized + TF-IDF cosine agglomerative log compressor."""
 
+    @staticmethod
+    def _bucket_key(entry: dict[str, Any]) -> tuple[str, str, str]:
+        return (
+            entry.get("service", "unknown"),
+            entry.get("level", "INFO").upper(),
+            normalize_log_template(entry.get("message", "")),
+        )
+
+    def _group(self, logs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[int], list[int]]:
+        """Return (template groups, merged-cluster label per group, group index per log line)."""
+        buckets: dict[tuple[str, str, str], list[str]] = defaultdict(list)
+        order: dict[tuple[str, str, str], int] = {}
+        log_group: list[int] = []
+        for entry in logs:
+            key = self._bucket_key(entry)
+            if key not in order:
+                order[key] = len(order)
+            buckets[key].append(entry.get("message", ""))
+            log_group.append(order[key])
+
+        groups = [
+            {"service": svc, "level": lvl, "template": tmpl, "count": len(msgs), "sample": msgs[0]}
+            for (svc, lvl, tmpl), msgs in buckets.items()
+        ]
+        return groups, self._merge_labels(groups), log_group
+
+    def assign(self, logs: list[dict[str, Any]]) -> list[int]:
+        """Merged cluster label for every log line (used to score clustering against ground truth)."""
+        if not logs:
+            return []
+        _, labels, log_group = self._group(logs)
+        return [int(labels[g]) for g in log_group]
+
     def compress(self, logs: list[dict[str, Any]], max_clusters: int = 6) -> LogCompressionSummary:
         raw_count = len(logs)
         if raw_count == 0:
@@ -225,39 +266,52 @@ class LogPatternClusterer:
                 raw_log_count=0, compressed_cluster_count=0, compression_ratio=0.0, clusters=[]
             )
 
-        buckets: dict[tuple[str, str, str], list[str]] = defaultdict(list)
-        for entry in logs:
-            svc = entry.get("service", "unknown")
-            lvl = entry.get("level", "INFO").upper()
-            raw = entry.get("message", "")
-            tmpl = normalize_log_template(raw)
-            buckets[(svc, lvl, tmpl)].append(raw)
+        groups, labels, _ = self._group(logs)
+        merged_map: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for idx, lbl in enumerate(labels):
+            merged_map[int(lbl)].append(groups[idx])
+        return self._summarize(raw_count, merged_map, max_clusters)
 
-        groups = [
-            {"service": svc, "level": lvl, "template": tmpl, "count": len(msgs), "sample": msgs[0]}
-            for (svc, lvl, tmpl), msgs in buckets.items()
-        ]
+    @staticmethod
+    def relevance(level: str, count: int) -> float:
+        """Severity-weighted log-volume score used to rank clusters (most anomalous first)."""
+        w = {"CRITICAL": 3.0, "FATAL": 3.0, "ERROR": 2.5, "WARN": 1.6, "WARNING": 1.6, "INFO": 0.3}.get(level, 1.0)
+        return round(w * math.log1p(count), 3)
 
+    def ranked_labels(self, logs: list[dict[str, Any]]) -> tuple[list[int], list[int]]:
+        """(merged label per log line, labels ordered by relevance — most anomalous first)."""
+        if not logs:
+            return [], []
+        groups, labels, log_group = self._group(logs)
+        members: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for idx, lbl in enumerate(labels):
+            members[int(lbl)].append(groups[idx])
+        order = sorted(
+            members,
+            # same ordering as compress(): first member's level, total volume
+            key=lambda k: self.relevance(members[k][0]["level"], sum(x["count"] for x in members[k])),
+            reverse=True,
+        )
+        return [int(labels[g]) for g in log_group], order
+
+    @staticmethod
+    def _merge_labels(groups: list[dict[str, Any]]) -> list[int]:
         if len(groups) > 1:
             texts = [f"{g['service']} {g['level']} {g['template']}" for g in groups]
             vec = TfidfVectorizer(token_pattern=r"(?u)\b\w+\b|<[A-Z]+>", ngram_range=(1, 2))
             mat = vec.fit_transform(texts).toarray()
             if np.linalg.norm(mat) > 0:
-                labels = AgglomerativeClustering(
+                return [int(x) for x in AgglomerativeClustering(
                     n_clusters=None, metric="cosine", linkage="average", distance_threshold=0.45
-                ).fit_predict(mat)
-            else:
-                labels = list(range(len(groups)))
-        else:
-            labels = [0]
+                ).fit_predict(mat)]
+            return list(range(len(groups)))
+        return [0]
 
-        merged_map: dict[int, list[dict[str, Any]]] = defaultdict(list)
-        for idx, lbl in enumerate(labels):
-            merged_map[int(lbl)].append(groups[idx])
-
-        def _score(lvl: str, cnt: int) -> float:
-            w = {"CRITICAL": 3.0, "ERROR": 2.5, "WARN": 1.6, "INFO": 0.3}.get(lvl, 1.0)
-            return round(w * math.log1p(cnt), 3)
+    @staticmethod
+    def _summarize(
+        raw_count: int, merged_map: dict[int, list[dict[str, Any]]], max_clusters: int
+    ) -> LogCompressionSummary:
+        _score = LogPatternClusterer.relevance
 
         ranked = sorted(
             merged_map.values(),
@@ -290,14 +344,83 @@ class LogPatternClusterer:
         )
 
 
-class MultivariateAnomalyDetector:
-    """Rolling Z-Score (numpy) + scikit-learn IsolationForest over 4 service KPIs."""
+ANOMALY_FEATURE_VERSION = 1
+ANOMALY_FEATURE_NAMES = ["z", "robust_z", "pct_jump", "volatility_ratio", "level_shift"]
 
-    def __init__(self, window_size: int = 60, z_threshold: float = 2.7) -> None:
+
+def univariate_window_features(hist: np.ndarray, value: float) -> np.ndarray:
+    """Scale-free features of `value` against its trailing window `hist` (1-D).
+
+    Used to pre-train an IsolationForest on real NAB CloudWatch series and apply it to any
+    ZERON metric (latency ms, error rate, MB, pool %) without retraining per unit.
+    """
+    hist = np.asarray(hist, dtype=np.float64)
+    mean = float(np.mean(hist))
+    scale = 1e-3 * (abs(mean) + 1.0)
+    std = max(float(np.std(hist)), scale)
+    med = float(np.median(hist))
+    mad = max(float(np.median(np.abs(hist - med))) * 1.4826, scale)
+    last = float(hist[-1])
+    recent_std = float(np.std(hist[-5:])) if hist.size >= 5 else 0.0
+    feats = [
+        (value - mean) / std,
+        (value - med) / mad,
+        (value - last) / (abs(last) + std),
+        recent_std / std,
+        (value - mean) / (abs(mean) + std),
+    ]
+    return np.clip(np.array(feats, dtype=np.float64), -25.0, 25.0)
+
+
+class PretrainedWindowScorer:
+    """Loads `models/anomaly_iforest.joblib` (StandardScaler + IsolationForest trained on real NAB data)."""
+
+    def __init__(self, artifact: dict[str, Any], source: Path) -> None:
+        if artifact.get("feature_version") != ANOMALY_FEATURE_VERSION:
+            raise ValueError(f"feature_version {artifact.get('feature_version')} != {ANOMALY_FEATURE_VERSION}")
+        self.pipeline = artifact["pipeline"]
+        self.source = source
+        self.info = {k: v for k, v in artifact.items() if k != "pipeline"}
+
+    @classmethod
+    def load(cls, path: Optional[Path]) -> Optional["PretrainedWindowScorer"]:
+        if not path or not Path(path).exists():
+            return None
+        try:
+            import joblib  # local, self-produced artifact (joblib = pickle: never load untrusted files)
+
+            return cls(joblib.load(path), Path(path))
+        except Exception as exc:  # incompatible/corrupt artifact -> live models only
+            _LOG.warning("Ignoring pretrained anomaly model %s: %s", path, exc)
+            return None
+
+    def score(self, hist: np.ndarray, vec: np.ndarray) -> tuple[bool, float]:
+        """Worst (most anomalous) metric across the 4 KPIs -> (flag, score in [0, 1])."""
+        feats = np.vstack([univariate_window_features(hist[:, j], float(vec[j])) for j in range(hist.shape[1])])
+        dec = self.pipeline.decision_function(feats)
+        return bool((dec < 0).any()), float(max(0.0, min(1.0, 0.5 - float(dec.min()))))
+
+
+class MultivariateAnomalyDetector:
+    """Rolling Z-Score (numpy) + live per-service IsolationForest over 4 KPIs,
+    optionally boosted by a pretrained NAB IsolationForest (`models/anomaly_iforest.joblib`)."""
+
+    def __init__(
+        self,
+        window_size: int = 60,
+        z_threshold: float = 2.7,
+        pretrained_path: Optional[Path] = None,
+        use_live_iforest: bool = True,
+        refit_every: int = 15,
+    ) -> None:
         self.window_size = window_size
         self.z_threshold = z_threshold
+        self.use_live_iforest = use_live_iforest
         self._history: dict[str, deque[np.ndarray]] = {}
         self._models: dict[str, IsolationForest] = {}
+        self._since_fit: dict[str, int] = {}
+        self.refit_every = refit_every
+        self.pretrained = PretrainedWindowScorer.load(pretrained_path)
 
     @staticmethod
     def _vec(p: MetricPoint) -> np.ndarray:
@@ -312,7 +435,7 @@ class MultivariateAnomalyDetector:
 
     def _fit(self, service: str) -> None:
         buf = self._history.get(service)
-        if not buf or len(buf) < 12:
+        if not self.use_live_iforest or not buf or len(buf) < 12:
             return
         model = IsolationForest(n_estimators=75, contamination=0.05, random_state=42)
         model.fit(np.vstack(list(buf)))
@@ -334,18 +457,28 @@ class MultivariateAnomalyDetector:
         iso_flag = False
         iso_score = 0.0
         if model is not None:
-            pred = int(model.predict(vec.reshape(1, -1))[0])
+            # IsolationForest.predict(x) == -1  <=>  decision_function(x) < 0: one pass instead of two.
             raw_dec = float(model.decision_function(vec.reshape(1, -1))[0])
             iso_score = max(0.0, min(1.0, 0.5 - raw_dec))
-            iso_flag = pred == -1
+            iso_flag = raw_dec < 0
+
+        if self.pretrained is not None:
+            pre_flag, pre_score = self.pretrained.score(hist, vec)
+            iso_flag = iso_flag or pre_flag
+            iso_score = max(iso_score, pre_score)
 
         score = round(min(1.0, 0.6 * min(1.0, max_z / 10.0) + 0.4 * iso_score), 4)
         is_anom = bool(max_z >= self.z_threshold or (iso_flag and max_z >= 2.0))
 
         if not is_anom:
             buf.append(vec)
-            if len(buf) % 15 == 0:
+            # Refit every `refit_every` normal points. (len(buf) % 15 stays 0 once the window
+            # is full, which used to refit the forest on every tick.)
+            n = self._since_fit.get(point.service, 0) + 1
+            if n >= self.refit_every:
                 self._fit(point.service)
+                n = 0
+            self._since_fit[point.service] = n
 
         return point.model_copy(
             update={"is_anomaly": is_anom, "anomaly_score": score, "z_score": round(max_z, 2)}
@@ -361,11 +494,12 @@ class TelemetrySandbox:
         interval_seconds: float = 2.0,
         z_threshold: float = 2.7,
         mutate_sandbox_files: bool = True,
+        anomaly_model_path: Optional[Path] = None,
     ) -> None:
         self.db = db
         self.interval_seconds = interval_seconds
         self.mutate_sandbox_files = mutate_sandbox_files
-        self.detector = MultivariateAnomalyDetector(z_threshold=z_threshold)
+        self.detector = MultivariateAnomalyDetector(z_threshold=z_threshold, pretrained_path=anomaly_model_path)
         self.clusterer = LogPatternClusterer()
         self._rng = random.Random(42)
         self._lock = threading.RLock()

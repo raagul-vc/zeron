@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 
 def _load_dotenv(env_path: Path) -> None:
@@ -45,6 +46,12 @@ class Settings:
     local_fast_model: str = "zeron-sre-fast"
     local_reasoning_model: str = "zeron-sre-reasoning"
     local_llm_timeout_seconds: float = 180.0
+    # Optional pre-trained artifacts (see scripts/train_ml_models.py / notebooks/). None = live models only;
+    # get_settings() points them at models/ so tests that build Settings directly stay deterministic.
+    anomaly_model_path: Optional[Path] = None
+    graph_embeddings_path: Optional[Path] = None
+    # Real public datasets cached by scripts/ingest_real_datasets.py (None -> <repo>/data/datasets)
+    datasets_dir: Optional[Path] = None
 
     @property
     def llm_mode(self) -> str:
@@ -58,6 +65,14 @@ class Settings:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.graph_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _optional_path(env_key: str, default: Path) -> Optional[Path]:
+    """Env override; "off"/"none" disables the artifact."""
+    raw = os.getenv(env_key, "").strip()
+    if raw.lower() in {"off", "none", "0", "false"}:
+        return None
+    return Path(raw) if raw else default
 
 
 def get_settings() -> Settings:
@@ -82,6 +97,9 @@ def get_settings() -> Settings:
         local_fast_model=os.getenv("LOCAL_FAST_MODEL", "zeron-sre-fast") or "zeron-sre-fast",
         local_reasoning_model=os.getenv("LOCAL_REASONING_MODEL", "zeron-sre-reasoning") or "zeron-sre-reasoning",
         local_llm_timeout_seconds=float(os.getenv("LOCAL_LLM_TIMEOUT_SECONDS", "180") or 180),
+        anomaly_model_path=_optional_path("ZERON_ANOMALY_MODEL", ROOT_DIR / "models" / "anomaly_iforest.joblib"),
+        graph_embeddings_path=_optional_path("ZERON_GRAPH_EMBEDDINGS", ROOT_DIR / "models" / "graph_embeddings.npz"),
+        datasets_dir=Path(os.getenv("ZERON_DATASETS_DIR", str(ROOT_DIR / "data" / "datasets"))),
     )
     s.ensure_dirs()
     return s
