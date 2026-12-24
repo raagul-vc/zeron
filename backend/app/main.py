@@ -12,7 +12,7 @@ from typing import Any, AsyncGenerator, Optional
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.app.agents import GuardrailsEngine, IncidentOrchestrator, ModelRouter, SSEEventBus
@@ -24,6 +24,7 @@ from backend.app.copilot import execute_copilot, transcribe_audio_bytes
 from backend.app.db import Database
 from backend.app.evals.runner import run_benchmark_eval
 from backend.app.graphrag import HybridGraphRAG, query_graphrag
+from backend.app.postmortem import render_postmortem_markdown
 from backend.app.schemas import (
     ApproveIncidentRequest,
     ApproveIncidentResponse,
@@ -70,8 +71,11 @@ class ZeronRuntime:
             interval_seconds=self.settings.telemetry_interval_seconds,
             z_threshold=self.settings.anomaly_z_threshold,
             mutate_sandbox_files=mutate_sandbox_files,
+            anomaly_model_path=self.settings.anomaly_model_path,
         )
-        self.graphrag = HybridGraphRAG(graph_path=self.settings.graph_path, db=self.db)
+        self.graphrag = HybridGraphRAG(
+            graph_path=self.settings.graph_path, db=self.db, embeddings_path=self.settings.graph_embeddings_path
+        )
         self.router = ModelRouter(db=self.db, settings=self.settings)
         self.guardrails = GuardrailsEngine(db=self.db)
         self.bus = SSEEventBus()
@@ -270,6 +274,17 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Incident {incident_id} not found")
         return inc
 
+    @app.get("/api/incidents/{incident_id}/postmortem.md", response_class=PlainTextResponse)
+    async def incident_postmortem_markdown(incident_id: str, request: Request) -> PlainTextResponse:
+        inc = _rt(request).db.get_incident(incident_id)
+        if not inc:
+            raise HTTPException(status_code=404, detail=f"Incident {incident_id} not found")
+        return PlainTextResponse(
+            render_postmortem_markdown(inc),
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{inc.id}-postmortem.md"'},
+        )
+
     @app.get("/api/incidents/{incident_id}/stream")
     async def stream_incident(incident_id: str, request: Request) -> StreamingResponse:
         rt = _rt(request)
@@ -392,8 +407,15 @@ def create_app(
                         query_text = transcript
                         transcribed_from_audio = True
                     elif not query_text:
-                        query_text = "Which service has the highest p95 latency and what is the active incident?"
-                        transcribed_from_audio = True
+                        # No server-side speech-to-text and no browser (Web Speech) transcript sent along.
+                        raise HTTPException(
+                            status_code=422,
+                            detail=(
+                                "Audio received but no transcription backend is available. Install "
+                                "faster-whisper (backend/requirements-ml.txt) or set OPENAI_API_KEY, "
+                                "or send the browser transcript as 'query'."
+                            ),
+                        )
         else:
             try:
                 body = await request.json()

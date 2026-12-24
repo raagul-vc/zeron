@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
+import logging
+import os
 import tempfile
 from pathlib import Path
 from typing import Any, Optional
@@ -15,44 +19,73 @@ from backend.app.graphrag import HybridGraphRAG, query_graphrag
 from backend.app.schemas import CitationItem, CopilotAskResponse
 
 
+_LOG = logging.getLogger("zeron.copilot")
+_AUDIO_MIME = {".webm": "audio/webm", ".wav": "audio/wav", ".ogg": "audio/ogg", ".mp3": "audio/mpeg",
+               ".m4a": "audio/mp4", ".mp4": "audio/mp4"}
+
+
+@functools.lru_cache(maxsize=1)
+def _local_whisper():
+    """faster-whisper model, loaded once per process (None if the package is not installed)."""
+    try:
+        from faster_whisper import WhisperModel  # type: ignore
+    except ImportError:
+        return None
+    size = os.getenv("ZERON_WHISPER_MODEL", "base.en")
+    try:
+        return WhisperModel(size, device="cpu", compute_type="int8")
+    except Exception as exc:  # model download / ctranslate2 failure
+        _LOG.warning("faster-whisper %s unavailable: %s", size, exc)
+        return None
+
+
+def _transcribe_local(path: Path) -> Optional[str]:
+    model = _local_whisper()
+    if model is None:
+        return None
+    segments, _ = model.transcribe(str(path), vad_filter=True)
+    return " ".join(seg.text.strip() for seg in segments).strip() or None
+
+
 async def transcribe_audio_bytes(
     audio_bytes: bytes,
     filename: str,
     openai_api_key: str,
 ) -> Optional[str]:
-    """Transcribe uploaded audio using faster-whisper if installed, else OpenAI Whisper API."""
-    suffix = Path(filename or "audio.wav").suffix or ".wav"
+    """Transcribe uploaded audio (.webm/.wav/...): local faster-whisper if installed, else OpenAI Whisper.
+
+    Returns None when neither is available, so the caller can fall back (e.g. browser Web Speech text).
+    """
+    suffix = (Path(filename or "audio.webm").suffix or ".webm").lower()
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(audio_bytes)
         tmp_path = Path(tmp.name)
 
     try:
         try:
-            from faster_whisper import WhisperModel  # type: ignore
-
-            model = WhisperModel("tiny", device="cpu", compute_type="int8")
-            segments, _ = model.transcribe(str(tmp_path))
-            transcript = " ".join(seg.text.strip() for seg in segments).strip()
+            transcript = await asyncio.to_thread(_transcribe_local, tmp_path)
             if transcript:
                 return transcript
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("local transcription failed: %s", exc)
 
         if openai_api_key:
             try:
-                async with httpx.AsyncClient(timeout=20.0) as client:
+                async with httpx.AsyncClient(timeout=30.0) as client:
                     resp = await client.post(
                         "https://api.openai.com/v1/audio/transcriptions",
                         headers={"Authorization": f"Bearer {openai_api_key}"},
-                        files={"file": (filename or "voice.wav", audio_bytes, "audio/wav")},
+                        files={"file": (f"voice{suffix}", audio_bytes, _AUDIO_MIME.get(suffix, "application/octet-stream"))},
                         data={"model": "whisper-1"},
                     )
                     if resp.status_code == 200:
                         txt = resp.json().get("text", "").strip()
                         if txt:
                             return txt
-            except Exception:
-                pass
+                    else:
+                        _LOG.warning("OpenAI transcription HTTP %s", resp.status_code)
+            except Exception as exc:
+                _LOG.warning("OpenAI transcription failed: %s", exc)
     finally:
         tmp_path.unlink(missing_ok=True)
     return None
