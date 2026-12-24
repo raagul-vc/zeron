@@ -33,21 +33,63 @@ flowchart LR
 
 2. **Hybrid BM25 + GraphRAG RRF (`backend/app/graphrag.py`)**
    - Persistent `NetworkX` service & knowledge graph (`Services`, `Endpoints`, `GitCommits`, `Postmortems`, `Runbooks`) persisted to JSON & SQLite.
-   - Explicit **Reciprocal Rank Fusion (RRF)** combining `graph_score` (2-hop structural blast-radius distance), `bm25_score` (`k1=1.5, b=0.75`), and `semantic_score` (TF-IDF cosine similarity).
+   - Explicit **Reciprocal Rank Fusion (RRF)** combining `graph_score` (2-hop structural blast-radius distance), `bm25_score` (`k1=1.5, b=0.75`), and `semantic_score` (TF-IDF cosine similarity, or dense `BAAI/bge-small-en-v1.5` vectors from `models/graph_embeddings.npz` when `backend/requirements-ml.txt` is installed; falls back to TF-IDF automatically).
 
 3. **Isolation Forest Anomaly ML & Log Compression (`backend/app/anomaly.py`)**
    - 2-second continuous background telemetry ticker across 6 microservices (`api-gateway`, `auth-service`, `checkout-service`, `orders-db`, `payment-worker`, `recommendation-worker`).
    - Multivariate anomaly detection using `scikit-learn` `IsolationForest` + rolling Z-score (`numpy`), paired with template-normalized TF-IDF agglomerative log clustering.
+   - Optional **pretrained IsolationForest** (`models/anomaly_iforest.joblib`) trained on real NAB AWS CloudWatch data, applied to every KPI through scale-free window features.
 
 4. **Runnable Chaos Sandbox & Live Self-Healing (`sandbox/services/`)**
    - Live runnable Python modules (`checkout_service.py`, `recommendation_worker.py`, `orders_api.py`, `payment_worker.py`, `auth_service.py`, `api_gateway.py`) with fault toggles and reversible code remediation on `/approve` (`POST /api/sandbox/revert` resets demos cleanly).
 
 5. **Multimodal Voice Copilot (`backend/app/copilot.py`)**
-   - `POST /api/copilot/ask` supports JSON and `multipart/form-data` audio uploads (`faster-whisper` / OpenAI Whisper / graceful fallback), combining a read-only **SQL Telemetry Inspector** tool and **GraphRAG Lookup** tool.
+   - `POST /api/copilot/ask` supports JSON and `multipart/form-data` audio uploads (`.webm` / `.wav`, recorded in the browser with `MediaRecorder`), transcribed by local `faster-whisper` or OpenAI Whisper, with the browser's Web Speech transcript as fallback. It combines a read-only **SQL Telemetry Inspector** tool and a **GraphRAG Lookup** tool.
 
 6. **LLMOps Ledger & Automated Benchmark Evals (`backend/app/evals/runner.py`)**
    - Tracks OpenTelemetry-style spans (`trace_id`, `span_id`, `agent_node`, `model_tier`, `tokens_in`, `tokens_out`, `cost_usd`, `duration_ms`), Model Router cost savings %, and Guardrail audit events in SQLite (`zeron.db`).
-   - `POST /api/llmops/run-eval` runs all 4 chaos scenarios end-to-end and scores Root-Cause Accuracy %, Citation Faithfulness/Precision %, Patch Syntax & Safety Pass Rate %, MTTD, and Router Savings %.
+   - `POST /api/llmops/run-eval` runs all 4 chaos scenarios end-to-end and scores Root-Cause Accuracy %, Citation Faithfulness/Precision %, Patch Syntax & Safety Pass Rate %, MTTD, and Router Savings %, plus the **real-dataset benchmark** below (NAB precision/recall/F1 and Loghub compression/purity).
+   - `GET /api/incidents/{id}/postmortem.md` downloads a blameless postmortem: timeline, MTTD/MTTR, blast radius, AST culprit code, critic report, applied diff and citations.
+
+## Real Datasets & Benchmarks
+
+The scenario eval above runs on ZERON's own 4 built-in faults. To measure the detection layer on data it has
+never seen, ZERON benchmarks it on public datasets:
+
+| Dataset | What it tests | Licence |
+| --- | --- | --- |
+| [NAB](https://github.com/numenta/NAB) `realAWSCloudwatch` (17 series, labelled anomaly windows) | `MultivariateAnomalyDetector` — event-level precision / recall / F1 on 3 held-out series | AGPL-3.0 |
+| [Loghub](https://github.com/logpai/loghub) `HDFS_2k`, `OpenStack_2k` (ground-truth templates) | `LogPatternClusterer` — compression ratio, purity, adjusted Rand index vs `EventId` | research use |
+| [SWE-bench_Lite](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Lite) (300 real Python bug fixes) | training data: bug localisation, unified `fix_diff`, critic review | MIT |
+
+```bash
+python scripts/ingest_real_datasets.py      # download (cached in data/datasets/), benchmark, build the master corpus
+python scripts/train_ml_models.py           # pretrained NAB IsolationForest + bge-small graph embeddings -> models/
+```
+
+Datasets are downloaded at runtime into the git-ignored `data/datasets/` and never committed. Without network
+access, `--offline` uses small deterministic fixtures, and every result is tagged `source: "real"` or `"fixture"`.
+
+**Results on the real data** (RTX 3050 laptop, 2026-12-24):
+
+| Detector on NAB held-out series | Precision | Recall | F1 |
+| --- | --- | --- | --- |
+| Rolling Z-score only | 0.119 | 0.667 | 0.202 |
+| Z-score + live IsolationForest (default) | 0.217 | 0.667 | 0.328 |
+| Z-score + live IF + **NAB-pretrained IF** | 0.236 | 0.667 | **0.348** |
+
+| Loghub (2,000 lines each) | True templates | Clusters | Compression | Purity | ARI | Top anomaly cluster purity |
+| --- | --- | --- | --- | --- | --- | --- |
+| HDFS_2k | 14 | 77 | 96.2% | 0.999 | 0.918 | 1.000 |
+| OpenStack_2k | 43 | 54 | 97.3% | 0.867 | 0.680 | 1.000 |
+
+GraphRAG Recall@5 on 17 incident queries over the 28-node knowledge graph: the semantic channel alone improves
+from 0.55 (TF-IDF) to 0.71 (bge-small), while full RRF retrieval scores 0.80 with TF-IDF and 0.78 with dense vectors.
+On a graph this small, the graph and BM25 channels already do most of the work, so dense embeddings stay optional.
+
+Running these benchmarks also found and fixed two real bugs: the live IsolationForest was being refit on every
+telemetry tick once its window filled (now every 15 normal points; the test suite runs ~3x faster), and the
+log-template masking missed HDFS block IDs and OpenStack instance UUIDs (HDFS went from 881 clusters to 77).
 
 ## 1-Command Startup & Swagger Docs
 
@@ -58,6 +100,19 @@ pip install -r backend/requirements.txt && uvicorn backend.app.main:app --host 1
 - **Swagger / OpenAPI Docs:** http://127.0.0.1:8000/docs
 - **Health Check:** http://127.0.0.1:8000/api/health
 - **Docker Compose:** `docker compose up --build`
+- **Docker Compose + Ollama** (serves the fine-tuned `zeron-sre-v2`):
+  ```bash
+  LOCAL_LLM_BASE_URL=http://ollama:11434/v1 docker compose --profile local-llm up --build
+  docker compose exec ollama ollama create zeron-sre-v2 -f /zeron-models/Modelfile   # GGUF + Modelfile in training/export/
+  ```
+
+### Deploy to Render
+
+[`render.yaml`](render.yaml) is a Render Blueprint: in the Render dashboard choose **New → Blueprint** and pick
+this repository. It builds the Dockerfile (React UI + API on one port), health-checks `/api/health`, and mounts a
+1 GB persistent disk at `/app/data` for SQLite, the knowledge graph and downloaded datasets. Persistent disks need a
+paid instance type. Set `LOCAL_LLM_BASE_URL` (for example the Colab ngrok URL) or an API key as a secret
+environment variable to use a model; without one ZERON runs in deterministic offline mode.
 
 ## Train & Deploy the Fine-Tuned Model on Your Own GPU
 
@@ -69,9 +124,10 @@ py -3.13 -m venv .venv-train
 .venv-train\Scripts\pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
 .venv-train\Scripts\pip install -r training\requirements-train.txt -r backend\requirements.txt
 
-python scripts\export_sre_dataset.py --variants 12          # 432 chat records
-.venv-train\Scripts\python training\train_local.py         # -> training\outputs\zeron-sre-lora
-.venv-train\Scripts\python training\eval_local.py          # fine-tuned vs base on the held-out split
+python scripts\ingest_real_datasets.py                    # real-data master corpus (1,044 records)
+.venv-train\Scripts\python training\train_local.py --data data\zeron_sre_master_train.jsonl `
+    --val-data data\zeron_sre_master_val.jsonl --epochs 2  # -> training\outputs\zeron-sre-lora
+.venv-train\Scripts\python training\eval_local.py --per-task 6   # fine-tuned vs base on held-out samples
 
 # deploy: GPU model server (:8001, OpenAI-compatible) + ZERON API/UI (:8000), opens the browser
 powershell -ExecutionPolicy Bypass -File scripts\start_zeron.ps1
@@ -81,6 +137,21 @@ powershell -ExecutionPolicy Bypass -File scripts\start_zeron.ps1 -Stop
 <!-- RESULTS -->
 
 The **Model Lab** tab in the War-Room UI shows the loss curve, the eval comparison, live serving throughput, and a playground for sending prompts to the fine-tuned model. Inject a fault, and the **Live Agent Feed** streams each agent step as it happens, marking the steps answered by the fine-tuned model with ★.
+
+## Colab Master Training Notebook
+
+[`notebooks/ZERON_Master_Training.ipynb`](notebooks/ZERON_Master_Training.ipynb) trains all three learned components
+on a free Colab T4 (*Runtime → Change runtime type → T4 GPU*, then *Run all*, about 45–70 min):
+
+1. **Qwen2.5-Coder-3B-Instruct** QLoRA with Unsloth (r=16, alpha=32) on the real-data master corpus. It reports
+   validation loss, JSON-schema validity, key-field accuracy and `ast.parse` accuracy of generated patches, then
+   exports a `q4_k_m` GGUF and an Ollama `Modelfile` for **`zeron-sre-v2`**. An optional cell serves the model as an
+   OpenAI-compatible `/v1` API through ngrok (needs an `NGROK_AUTHTOKEN` Colab secret).
+2. **IsolationForest** + StandardScaler on NAB, with held-out precision / recall / F1 → `models/anomaly_iforest.joblib`.
+3. **`BAAI/bge-small-en-v1.5`** graph embeddings with Recall@5 vs TF-IDF → `models/graph_embeddings.npz`.
+
+The notebook clones this repo and runs `scripts/ingest_real_datasets.py` itself, so nothing needs uploading. It is
+generated by `scripts/build_master_notebook.py`; CI checks that the two stay in sync.
 
 ## Using a Custom Colab / Ollama Fine-Tuned Model
 
@@ -134,6 +205,7 @@ Routing priority is `LOCAL_LLM_BASE_URL`, then `ANTHROPIC_API_KEY` / `OPENAI_API
 | `POST` | `/api/sandbox/revert` | Revert applied sandbox remediations for clean demo re-runs |
 | `GET` | `/api/incidents` | List all persisted incidents |
 | `GET` | `/api/incidents/{id}` | Detailed incident report, AST findings, Critic verdict, diffs, evals |
+| `GET` | `/api/incidents/{id}/postmortem.md` | Download a Markdown postmortem (`Content-Disposition: attachment`) |
 | `GET` | `/api/incidents/{id}/stream` | Real-time SSE stream of agent node transitions & Critic retries |
 | `POST` | `/api/incidents/{id}/approve` | HITL gate: execute reversible remediation, heal telemetry, save new postmortem |
 | `GET` | `/api/graph` | Full NetworkX graph + blast-radius highlighting + RRF `search_hits` |
@@ -141,12 +213,16 @@ Routing priority is `LOCAL_LLM_BASE_URL`, then `ANTHROPIC_API_KEY` / `OPENAI_API
 | `POST` | `/api/graph/search` | Hybrid GraphRAG search (`POST`) returning `vector_score`, `bm25_score`, `graph_score`, `graph_hops`, `rrf_score` |
 | `POST` | `/api/copilot/ask` | Multimodal text/voice Copilot with SQL Telemetry Inspector & GraphRAG tools |
 | `GET` | `/api/llmops/metrics` | OTel spans, Model Router savings %, MTTD, Guardrail audit logs, latest eval |
-| `POST` | `/api/llmops/run-eval` | Run automated 4-scenario benchmark eval suite & persist score report |
+| `POST` | `/api/llmops/run-eval` | Run the 4-scenario eval plus the NAB / Loghub real-dataset benchmark & persist the report |
 | `GET` | `/api/model/info` | Fine-tuned model card: training metadata, eval report, endpoint reachability, serving stats |
 | `POST` | `/api/model/playground` | Send a prompt to the local fine-tuned model (`fast` / `reasoning` / `critic` system prompt) |
 
 ## Verification
 
 ```bash
-pytest -v backend/tests/test_zeron.py
+pytest -v                       # 27 tests, offline and hermetic (fixtures, no downloads), 0 warnings
+cd frontend && npm run build    # type-check + production bundle
 ```
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) also runs the offline ingest, checks the notebook is up
+to date, builds the Docker image and smoke-tests `/api/health`.

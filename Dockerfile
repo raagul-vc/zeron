@@ -18,14 +18,18 @@ RUN pip install --no-cache-dir -r /app/backend/requirements.txt
 
 COPY backend /app/backend
 COPY sandbox /app/sandbox
+COPY scripts /app/scripts
+# Pretrained anomaly model / graph embeddings, if trained locally (git-ignored; folder always exists)
+COPY models /app/models
 COPY --from=frontend-builder /frontend/dist /app/frontend/dist
 COPY .env.example /app/.env.example
 
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data/datasets
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"
+  CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.getenv(\"PORT\", \"8000\")}/api/health')"
 
-CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# PORT is injected by PaaS hosts such as Render; defaults to 8000 locally
+CMD ["sh", "-c", "uvicorn backend.app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

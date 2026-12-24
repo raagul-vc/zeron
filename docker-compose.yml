@@ -1,3 +1,9 @@
+# ZERON
+#   docker compose up --build                       # app only (deterministic offline mode / cloud keys from .env)
+#   LOCAL_LLM_BASE_URL=http://ollama:11434/v1 \
+#     docker compose --profile local-llm up --build # app + Ollama serving the fine-tuned zeron-sre-v2 model
+# Load the model into the Ollama container once (GGUF + Modelfile from the Colab notebook in ./training/export):
+#   docker compose exec ollama ollama create zeron-sre-v2 -f /zeron-models/Modelfile
 services:
   zeron:
     build:
@@ -17,9 +23,38 @@ services:
       - ZERON_DATA_DIR=/app/data
       - ZERON_DB_PATH=/app/data/zeron.db
       - ZERON_GRAPH_PATH=/app/data/knowledge_graph.json
+      - ZERON_DATASETS_DIR=/app/data/datasets
+      # Empty unless set in the shell or .env; with the local-llm profile use http://ollama:11434/v1
+      - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-}
+      - LOCAL_FAST_MODEL=${LOCAL_FAST_MODEL:-zeron-sre-v2}
+      - LOCAL_REASONING_MODEL=${LOCAL_REASONING_MODEL:-zeron-sre-v2}
     volumes:
       - zeron_data:/app/data
+    depends_on:
+      ollama:
+        condition: service_started
+        required: false
     restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: zeron-ollama
+    profiles: ["local-llm"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+      - ./training/export:/zeron-models:ro
+    restart: unless-stopped
+    # GPU (NVIDIA Container Toolkit): uncomment
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
 
 volumes:
   zeron_data:
+  ollama_models:

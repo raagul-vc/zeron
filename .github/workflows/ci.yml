@@ -22,8 +22,16 @@ jobs:
       - name: Install backend dependencies
         run: pip install -r backend/requirements.txt
 
-      - name: Run pytest suite
-        run: pytest -v backend/tests/test_zeron.py
+      - name: Run pytest suite (offline fixtures, warnings are errors for backend code)
+        run: pytest -v
+
+      - name: Ingest script works offline (deterministic fixtures)
+        run: python scripts/ingest_real_datasets.py --offline --skip-benchmark --datasets-dir /tmp/zeron-ds --train-out /tmp/train.jsonl --val-out /tmp/val.jsonl
+
+      - name: Master notebook is up to date
+        run: |
+          python scripts/build_master_notebook.py --output /tmp/nb.ipynb
+          diff -q /tmp/nb.ipynb notebooks/ZERON_Master_Training.ipynb
 
   frontend-build:
     runs-on: ubuntu-latest
@@ -46,3 +54,26 @@ jobs:
 
       - name: Type-check and build Vite bundle
         run: npm run build
+
+  docker-build:
+    runs-on: ubuntu-latest
+    needs: [backend-tests, frontend-build]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t zeron:ci .
+
+      - name: Smoke test /api/health
+        run: |
+          docker run -d --name zeron -p 8000:8000 zeron:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs zeron
+          exit 1
+
+      - name: Validate compose file
+        run: docker compose config -q && docker compose --profile local-llm config -q
