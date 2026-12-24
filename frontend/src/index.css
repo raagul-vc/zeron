@@ -1325,3 +1325,18 @@ kbd {
 .hit-list > li { margin: 0; }
 .hit-title, .hit-body { display: block; }
 .hit-id { min-width: 0; }
+
+/* palette overlay must escape the .app-shell > * relative stacking rule */
+.app-shell > .palette-backdrop { position: fixed; z-index: 200; }
+@media (min-width: 721px) and (max-width: 1600px) {
+  .brand-emblem .mono { display: none; }
+  .palette-trigger kbd { display: none; }
+  .controls-group .select-input { max-width: 240px; }
+}
+@media (min-width: 1280px) {
+  .top-bar, .controls-group { flex-wrap: nowrap; }
+  .brand-group { flex-wrap: nowrap; min-width: 0; }
+  .controls-group .btn { white-space: nowrap; }
+}
+.kpi-tile > div { min-width: 0; }
+.kpi-value { font-size: clamp(16px, 1.35vw, 21px); }
