@@ -8,6 +8,9 @@ import type {
   IncidentRecord,
   LLMOpsMetricsResponse,
   MetricPoint,
+  ModelInfo,
+  PlaygroundResponse,
+  PlaygroundTier,
 } from './types';
 
 const API_BASE =
@@ -45,7 +48,7 @@ export const api = {
       message: string;
     }>('/api/chaos/inject', {
       method: 'POST',
-      body: JSON.stringify({ scenario, intensity: 1.0, auto_investigate: true }),
+      body: JSON.stringify({ scenario, intensity: 1.0, auto_investigate: true, background: true }),
     }),
   revertSandbox: () =>
     requestJson<{ status: string; reverted_files: number; cleared_faults: string[] }>('/api/sandbox/revert', {
@@ -78,6 +81,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ query, incident_id: incidentId || null, service: service || null }),
     }),
+  getModelInfo: () => requestJson<ModelInfo>('/api/model/info'),
+  runPlayground: (prompt: string, tier: PlaygroundTier, maxTokens = 700) =>
+    requestJson<PlaygroundResponse>('/api/model/playground', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, tier, max_tokens: maxTokens }),
+    }),
   getLLMOpsMetrics: () => requestJson<LLMOpsMetricsResponse>('/api/llmops/metrics'),
   runBenchmarkEval: () =>
     requestJson<EvalRunResult>('/api/llmops/run-eval', {
@@ -98,7 +107,7 @@ export function subscribeIncidentStream(
       // ignore malformed keep-alives
     }
   };
-  for (const evtName of ['node_started', 'node_completed', 'critic_rejected', 'awaiting_approval', 'incident_healed']) {
+  for (const evtName of ['node_started', 'node_completed', 'critic_rejected', 'awaiting_approval', 'incident_healed', 'pipeline_failed']) {
     es.addEventListener(evtName, handler);
   }
   es.onerror = () => {

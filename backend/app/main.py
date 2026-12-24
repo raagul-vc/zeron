@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncGenerator, Optional
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.app.agents import GuardrailsEngine, IncidentOrchestrator, ModelRouter, SSEEventBus
+from backend.app.agents.orchestrator import parse_llm_json
+from backend.app.agents.prompts import SYSTEM_CRITIC, SYSTEM_FAST, SYSTEM_REASONING
 from backend.app.anomaly import SCENARIO_SPECS, TelemetrySandbox
-from backend.app.config import Settings, get_settings
+from backend.app.config import ROOT_DIR, Settings, get_settings
 from backend.app.copilot import execute_copilot, transcribe_audio_bytes
 from backend.app.db import Database
 from backend.app.evals.runner import run_benchmark_eval
@@ -33,8 +37,23 @@ from backend.app.schemas import (
     IncidentRecord,
     IncidentStatus,
     LLMOpsMetricsResponse,
+    ModelPlaygroundRequest,
 )
 from sandbox.services import get_sandbox_probe_snapshot, revert_all_sandbox_patches
+
+_LOG = logging.getLogger("zeron.api")
+TRAINING_REPORT_DIRS = (ROOT_DIR / "training" / "reports", ROOT_DIR / "training" / "outputs" / "zeron-sre-lora")
+
+
+def _read_training_json(name: str) -> Optional[dict[str, Any]]:
+    for d in TRAINING_REPORT_DIRS:
+        f = d / name
+        if f.exists():
+            try:
+                return json.loads(f.read_text(encoding="utf-8"))
+            except ValueError:
+                return None
+    return None
 
 
 class ZeronRuntime:
@@ -56,6 +75,7 @@ class ZeronRuntime:
         self.router = ModelRouter(db=self.db, settings=self.settings)
         self.guardrails = GuardrailsEngine(db=self.db)
         self.bus = SSEEventBus()
+        self.background_tasks: set[asyncio.Task[Any]] = set()
         self.orchestrator = IncidentOrchestrator(
             db=self.db,
             sandbox=self.sandbox,
@@ -128,6 +148,55 @@ def create_app(
             "llm_mode": rt.settings.llm_mode,
         }
 
+    # ------------------------------------------------------------------
+    # Model Lab: fine-tuned model card, eval report, live serving stats, playground
+    # ------------------------------------------------------------------
+    @app.get("/api/model/info")
+    async def model_info(request: Request) -> dict[str, Any]:
+        rt = _rt(request)
+        s = rt.settings
+        endpoint: dict[str, Any] = {"configured": bool(s.local_llm_base_url), "reachable": False}
+        if s.local_llm_base_url:
+            base = s.local_llm_base_url.rstrip("/")
+            root = base[:-3] if base.endswith("/v1") else base
+            endpoint["base_url"] = base
+            try:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    r = await client.get(f"{base}/models", headers={"Authorization": f"Bearer {s.local_llm_api_key}"})
+                    if r.status_code == 200:
+                        endpoint["reachable"] = True
+                        endpoint["models"] = [m.get("id") for m in r.json().get("data", [])]
+                    try:
+                        h = await client.get(f"{root}/health")
+                        if h.status_code == 200 and "served_models" in h.text:
+                            endpoint["server"] = h.json()
+                    except httpx.HTTPError:
+                        pass
+            except httpx.HTTPError as exc:
+                endpoint["error"] = type(exc).__name__
+        train = _read_training_json("train_meta.json")
+        return {
+            "llm_mode": s.llm_mode,
+            "fast_model": s.local_fast_model if s.local_llm_base_url else s.fast_tier_model,
+            "reasoning_model": s.local_reasoning_model if s.local_llm_base_url else s.reasoning_tier_model,
+            "endpoint": endpoint,
+            "training": train,
+            "eval": _read_training_json("eval_report.json"),
+        }
+
+    @app.post("/api/model/playground")
+    async def model_playground(req: ModelPlaygroundRequest, request: Request) -> dict[str, Any]:
+        rt = _rt(request)
+        if not rt.settings.local_llm_base_url:
+            raise HTTPException(status_code=400, detail="LOCAL_LLM_BASE_URL is not configured")
+        system = {"fast": SYSTEM_FAST, "reasoning": SYSTEM_REASONING, "critic": SYSTEM_CRITIC}[req.tier]
+        tier = "fast" if req.tier == "fast" else "reasoning"
+        try:
+            res = await rt.router.chat_local(tier, req.prompt, system, max_tokens=req.max_tokens)
+        except (httpx.HTTPError, RuntimeError, KeyError, ValueError) as exc:
+            raise HTTPException(status_code=502, detail=f"Local model call failed: {type(exc).__name__}: {exc}") from exc
+        return {**res, "tier": req.tier, "parsed_json": parse_llm_json(res["content"])}
+
     @app.get("/api/telemetry/live")
     async def live_telemetry(
         request: Request,
@@ -167,8 +236,20 @@ def create_app(
         inc_id: Optional[str] = None
         if req.auto_investigate:
             inc = rt.orchestrator.create_incident(req.scenario, injection)
-            await rt.orchestrator.run_pipeline(inc.id)
             inc_id = inc.id
+            if req.background:
+                async def _run(incident_id: str) -> None:
+                    try:
+                        await rt.orchestrator.run_pipeline(incident_id)
+                    except Exception as exc:  # surface failures to the live stream instead of dying silently
+                        _LOG.exception("Background pipeline failed for %s", incident_id)
+                        rt.bus.publish(incident_id, "pipeline_failed", {"error": f"{type(exc).__name__}: {exc}"})
+
+                task = asyncio.create_task(_run(inc.id))
+                rt.background_tasks.add(task)
+                task.add_done_callback(rt.background_tasks.discard)
+            else:
+                await rt.orchestrator.run_pipeline(inc.id)
         return ChaosInjectResponse(
             status="injected",
             scenario=req.scenario,

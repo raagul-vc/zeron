@@ -155,6 +155,15 @@ class ChaosInjectRequest(BaseModel):
     scenario: ChaosScenario
     intensity: float = Field(default=1.0, ge=0.3, le=2.5)
     auto_investigate: bool = True
+    # When true, return immediately with the incident id and run the agent pipeline in the
+    # background; progress streams over GET /api/incidents/{id}/stream.
+    background: bool = False
+
+
+class ModelPlaygroundRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=12000)
+    tier: Literal["fast", "reasoning", "critic"] = "fast"
+    max_tokens: int = Field(default=700, ge=16, le=2048)
 
 
 class ChaosInjectResponse(BaseModel):

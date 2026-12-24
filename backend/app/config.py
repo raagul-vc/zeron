@@ -44,6 +44,7 @@ class Settings:
     local_llm_api_key: str = "ollama"
     local_fast_model: str = "zeron-sre-fast"
     local_reasoning_model: str = "zeron-sre-reasoning"
+    local_llm_timeout_seconds: float = 180.0
 
     @property
     def llm_mode(self) -> str:
@@ -80,6 +81,7 @@ def get_settings() -> Settings:
         local_llm_api_key=os.getenv("LOCAL_LLM_API_KEY", "ollama") or "ollama",
         local_fast_model=os.getenv("LOCAL_FAST_MODEL", "zeron-sre-fast") or "zeron-sre-fast",
         local_reasoning_model=os.getenv("LOCAL_REASONING_MODEL", "zeron-sre-reasoning") or "zeron-sre-reasoning",
+        local_llm_timeout_seconds=float(os.getenv("LOCAL_LLM_TIMEOUT_SECONDS", "180") or 180),
     )
     s.ensure_dirs()
     return s

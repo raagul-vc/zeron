@@ -59,6 +59,29 @@ pip install -r backend/requirements.txt && uvicorn backend.app.main:app --host 1
 - **Health Check:** http://127.0.0.1:8000/api/health
 - **Docker Compose:** `docker compose up --build`
 
+## Train & Deploy the Fine-Tuned Model on Your Own GPU
+
+No Colab needed: this works on a 4 GB laptop GPU (tested on an RTX 3050, Windows 11). The model is **Qwen2.5-Coder-1.5B-Instruct**, trained with QLoRA (4-bit NF4, LoRA r=16 on every projection, loss on assistant replies only).
+
+```powershell
+# one-time: training environment (CUDA PyTorch + transformers/peft/bitsandbytes)
+py -3.13 -m venv .venv-train
+.venv-train\Scripts\pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+.venv-train\Scripts\pip install -r training\requirements-train.txt -r backend\requirements.txt
+
+python scripts\export_sre_dataset.py --variants 12          # 432 chat records
+.venv-train\Scripts\python training\train_local.py         # -> training\outputs\zeron-sre-lora
+.venv-train\Scripts\python training\eval_local.py          # fine-tuned vs base on the held-out split
+
+# deploy: GPU model server (:8001, OpenAI-compatible) + ZERON API/UI (:8000), opens the browser
+powershell -ExecutionPolicy Bypass -File scripts\start_zeron.ps1
+powershell -ExecutionPolicy Bypass -File scripts\start_zeron.ps1 -Stop
+```
+
+<!-- RESULTS -->
+
+The **Model Lab** tab in the War-Room UI shows the loss curve, the eval comparison, live serving throughput, and a playground for sending prompts to the fine-tuned model. Inject a fault, and the **Live Agent Feed** streams each agent step as it happens, marking the steps answered by the fine-tuned model with ★.
+
 ## Using a Custom Colab / Ollama Fine-Tuned Model
 
 ZERON can route agent calls to your own fine-tuned SRE model (for example Qwen2.5-Coder-3B or Llama-3.2-3B) through any OpenAI-compatible `/v1` endpoint, such as Ollama, vLLM, or a Colab ngrok tunnel.
@@ -107,7 +130,7 @@ Routing priority is `LOCAL_LLM_BASE_URL`, then `ANTHROPIC_API_KEY` / `OPENAI_API
 | `GET` | `/docs` | Interactive Swagger / OpenAPI documentation |
 | `GET` | `/api/health` | System health, active chaos faults, sandbox probes, graph stats |
 | `GET` | `/api/telemetry/live` | Live 2s rolling telemetry series, service snapshots, sandbox probes |
-| `POST` | `/api/chaos/inject` | Inject fault (`bad_commit`, `memory_leak`, `db_pool_exhaustion`, `latency_spike`) |
+| `POST` | `/api/chaos/inject` | Inject fault (`bad_commit`, `memory_leak`, `db_pool_exhaustion`, `latency_spike`); `background: true` returns at once and streams the investigation over SSE |
 | `POST` | `/api/sandbox/revert` | Revert applied sandbox remediations for clean demo re-runs |
 | `GET` | `/api/incidents` | List all persisted incidents |
 | `GET` | `/api/incidents/{id}` | Detailed incident report, AST findings, Critic verdict, diffs, evals |
@@ -119,6 +142,8 @@ Routing priority is `LOCAL_LLM_BASE_URL`, then `ANTHROPIC_API_KEY` / `OPENAI_API
 | `POST` | `/api/copilot/ask` | Multimodal text/voice Copilot with SQL Telemetry Inspector & GraphRAG tools |
 | `GET` | `/api/llmops/metrics` | OTel spans, Model Router savings %, MTTD, Guardrail audit logs, latest eval |
 | `POST` | `/api/llmops/run-eval` | Run automated 4-scenario benchmark eval suite & persist score report |
+| `GET` | `/api/model/info` | Fine-tuned model card: training metadata, eval report, endpoint reachability, serving stats |
+| `POST` | `/api/model/playground` | Send a prompt to the local fine-tuned model (`fast` / `reasoning` / `critic` system prompt) |
 
 ## Verification
 

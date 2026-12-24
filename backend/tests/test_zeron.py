@@ -6,6 +6,7 @@ import asyncio
 import dataclasses
 import importlib.util
 import json
+import time
 from pathlib import Path
 
 import httpx
@@ -508,3 +509,74 @@ def test_check_local_llm_script_reports_ready_and_unreachable():
     bad = mod.check_endpoint("http://127.0.0.1:9/v1", "k", models, transport=httpx.MockTransport(down))
     assert bad["ok"] is False
     assert "ConnectError" in bad["tiers"]["fast"]["error"]
+
+
+
+def test_background_inject_streams_pipeline_and_reaches_approval_gate(client: TestClient):
+    res = client.post(
+        "/api/chaos/inject", json={"scenario": "memory_leak", "auto_investigate": True, "background": True}
+    )
+    assert res.status_code == 200
+    inc_id = res.json()["incident_id"]
+    assert inc_id
+
+    status = None
+    for _ in range(100):
+        status = client.get(f"/api/incidents/{inc_id}").json()["status"]
+        if status == "awaiting_approval":
+            break
+        time.sleep(0.1)
+    assert status == "awaiting_approval"
+    inc = client.get(f"/api/incidents/{inc_id}").json()
+    assert inc["code_findings"]["function_name"] == "get_or_compute_user_embedding"
+
+
+def test_model_lab_info_and_playground(isolated_settings: Settings):
+    # Offline: info works, playground refuses cleanly
+    app = create_app(settings=isolated_settings, start_telemetry_loop=False, mutate_sandbox_files=False)
+    with TestClient(app) as c:
+        info = c.get("/api/model/info").json()
+        assert info["llm_mode"] == "deterministic_offline"
+        assert info["endpoint"]["configured"] is False
+        assert c.post("/api/model/playground", json={"prompt": "hi"}).status_code == 400
+
+    # Local endpoint configured but down -> reachable False; playground via mocked transport
+    settings = _local_settings(isolated_settings, url="http://127.0.0.1:9/v1")
+    app = create_app(settings=settings, start_telemetry_loop=False, mutate_sandbox_files=False)
+    seen: list[httpx.Request] = []
+    with TestClient(app) as c:
+        info = c.get("/api/model/info").json()
+        assert info["llm_mode"] == "local_ollama"
+        assert info["endpoint"]["configured"] is True and info["endpoint"]["reachable"] is False
+        assert info["fast_model"] == "zeron-sre-fast"
+
+        app.state.rt.router._transport = _ollama_ok_transport(seen)
+        pg = c.post("/api/model/playground", json={"prompt": "Triage: OOM in recommendation-worker", "tier": "critic"})
+        assert pg.status_code == 200
+        body = pg.json()
+        assert body["model"] == "zeron-sre-reasoning" and body["tier"] == "critic"
+        assert body["content"].startswith("[zeron-sre-reasoning]")
+        sys_msg = json.loads(seen[-1].content)["messages"][0]["content"]
+        assert "Critic Verifier" in sys_msg
+
+
+
+def test_stale_persisted_graph_is_reseeded_but_keeps_learned_postmortems(isolated_settings: Settings):
+    from backend.app.graphrag import HybridGraphRAG, seed_fingerprint
+
+    db = Database(isolated_settings.db_path)
+    g1 = HybridGraphRAG(graph_path=isolated_settings.graph_path, db=db)
+    assert g1.graph.graph["seed_fingerprint"] == seed_fingerprint()
+
+    # Simulate a graph file written by an older version with a stale commit diff
+    raw = json.loads(isolated_settings.graph_path.read_text(encoding="utf-8"))
+    raw["graph"]["seed_fingerprint"] = "old-version"
+    for node in raw["nodes"]:
+        if node.get("id") == "commit:9a4f":
+            node["metadata"]["fix_diff"] = "--- a/services/checkout/cart_loader.py"
+    isolated_settings.graph_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    g2 = HybridGraphRAG(graph_path=isolated_settings.graph_path, db=db)
+    meta = g2.graph.nodes["commit:9a4f"]["metadata"]
+    assert meta["fix_diff"].startswith("--- a/sandbox/services/checkout_service.py")
+    assert g2.graph.graph["seed_fingerprint"] == seed_fingerprint()

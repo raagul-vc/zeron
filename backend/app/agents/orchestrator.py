@@ -122,7 +122,6 @@ class ModelRouter:
     -> cloud Anthropic/OpenAI keys -> deterministic offline engine.
     """
 
-    LOCAL_TIMEOUT_SECONDS = 60.0
     LOCAL_COOLDOWN_SECONDS = 30.0
 
     def __init__(
@@ -237,6 +236,35 @@ class ModelRouter:
             "used_local": used_local,
         }
 
+    async def chat_local(
+        self, tier: Literal["fast", "reasoning"], prompt: str, system: str, max_tokens: int = 700
+    ) -> dict[str, Any]:
+        """Direct call to the local/Colab model (Model Lab playground); raises on failure."""
+        if not self.settings.local_llm_base_url:
+            raise RuntimeError("LOCAL_LLM_BASE_URL is not configured")
+        model = self.settings.local_fast_model if tier == "fast" else self.settings.local_reasoning_model
+        t0 = time.perf_counter()
+        async with self._client(self.settings.local_llm_timeout_seconds) as client:
+            r = await client.post(
+                f"{self.settings.local_llm_base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {self.settings.local_llm_api_key or 'ollama'}"},
+                json={
+                    "model": model,
+                    "temperature": 0.1,
+                    "max_tokens": max_tokens,
+                    "stream": False,
+                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                },
+            )
+            r.raise_for_status()
+            body = r.json()
+        return {
+            "model": model,
+            "content": body["choices"][0]["message"]["content"],
+            "usage": body.get("usage", {}),
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+
     async def _call_cloud(self, tier: str, prompt: str, system: str = DEFAULT_SYSTEM) -> tuple[str, Optional[str]]:
         """Cloud tier routing: fast -> OpenAI; reasoning -> Anthropic, else OpenAI."""
         if tier == "fast" and self.settings.openai_api_key:
@@ -254,7 +282,7 @@ class ModelRouter:
         """Call an OpenAI-compatible /chat/completions endpoint (Ollama, vLLM, Colab tunnel)."""
         url = f"{self.settings.local_llm_base_url.rstrip('/')}/chat/completions"
         try:
-            async with self._client(self.LOCAL_TIMEOUT_SECONDS) as client:
+            async with self._client(self.settings.local_llm_timeout_seconds) as client:
                 r = await client.post(
                     url,
                     headers={"Authorization": f"Bearer {self.settings.local_llm_api_key or 'ollama'}"},

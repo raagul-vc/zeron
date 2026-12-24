@@ -1,8 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  BrainCircuit,
   CheckCircle2,
+  Clock3,
+  DollarSign,
+  Gauge,
+  Radio,
   Code2,
   FileDiff,
   GitBranch,
@@ -15,7 +20,9 @@ import type {
   AgentStepTrace,
   GraphResponse,
   IncidentRecord,
+  LiveEvent,
   MetricPoint,
+  ModelInfo,
 } from '../types';
 
 interface Props {
@@ -27,6 +34,101 @@ interface Props {
   onApproveHeal: (id: string) => void;
   approving: boolean;
   onAskCitation: (citationId: string) => void;
+  liveEvents: LiveEvent[];
+  runningNodes: string[];
+  modelInfo: ModelInfo | null;
+}
+
+const isFineTuned = (model?: string) => Boolean(model && model.startsWith('zeron-sre'));
+
+function shortModel(model?: string) {
+  if (!model) return '';
+  if (isFineTuned(model)) return '★ fine-tuned';
+  if (model.startsWith('zeron-') && model.endsWith('-tier')) return 'offline';
+  const m = model.replace('claude-3-5-sonnet-20241022', 'claude-3.5').replace('gpt-4o-mini', '4o-mini');
+  return m.length > 11 ? `${m.slice(0, 10)}…` : m;
+}
+
+const EVENT_STYLE: Record<string, { tag: string; tone: string }> = {
+  node_started: { tag: 'START', tone: 'cyan' },
+  node_completed: { tag: 'DONE', tone: 'emerald' },
+  critic_rejected: { tag: 'REJECT', tone: 'amber' },
+  awaiting_approval: { tag: 'GATE', tone: 'amber' },
+  incident_healed: { tag: 'HEALED', tone: 'emerald' },
+  pipeline_failed: { tag: 'FAIL', tone: 'crimson' },
+};
+
+function LiveFeed({ events, running }: { events: LiveEvent[]; running: string[] }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+  }, [events.length]);
+  return (
+    <div className="panel">
+      <div className="panel-header">
+        <div className="panel-title">
+          <Radio size={16} color={running.length ? 'var(--crimson)' : 'var(--cyan)'} />
+          <span>Live Agent Feed (SSE)</span>
+        </div>
+        {running.length > 0 ? (
+          <span className="badge crimson live-badge">
+            <span className="pulse-dot" /> {running.length} agent{running.length > 1 ? 's' : ''} thinking
+          </span>
+        ) : (
+          <span className="badge">{events.length} events</span>
+        )}
+      </div>
+      <div className="terminal" ref={ref}>
+        {events.length === 0 && (
+          <div className="terminal-line muted">$ waiting for incident stream… inject a fault to watch agents reason live</div>
+        )}
+        {events.map((e) => {
+          const st = EVENT_STYLE[e.event] || { tag: e.event.toUpperCase(), tone: 'muted' };
+          return (
+            <div key={e.id} className="terminal-line feed-in">
+              <span className="t-time">{e.timestamp.slice(11, 19)}</span>
+              <span className={`t-tag ${st.tone}`}>{st.tag}</span>
+              {e.node && <span className="t-node">{e.node}</span>}
+              {e.attempt && <span className="t-dim">#{e.attempt}</span>}
+              {e.model_name && (
+                <span className={`t-model ${isFineTuned(e.model_name) ? 'ft' : ''}`}>
+                  {isFineTuned(e.model_name) ? '★ ' : ''}
+                  {e.model_name}
+                </span>
+              )}
+              {e.latency_ms != null && <span className="t-dim">{Math.round(e.latency_ms)}ms</span>}
+              {(e.summary || e.error) && <span className="t-msg">{e.error || e.summary}</span>}
+            </div>
+          );
+        })}
+        {running.map((n) => (
+          <div key={`run-${n}`} className="terminal-line">
+            <span className="t-time">········</span>
+            <span className="t-tag cyan">RUN</span>
+            <span className="t-node">{n}</span>
+            <span className="typing">
+              <i />
+              <i />
+              <i />
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Kpi({ icon, label, value, sub, tone }: { icon: React.ReactNode; label: string; value: string; sub?: string; tone?: string }) {
+  return (
+    <div className={`kpi-tile ${tone || ''}`}>
+      <div className="kpi-icon">{icon}</div>
+      <div>
+        <div className="kpi-label">{label}</div>
+        <div className="kpi-value">{value}</div>
+        {sub && <div className="kpi-sub">{sub}</div>}
+      </div>
+    </div>
+  );
 }
 
 const PIPELINE_NODES = [
@@ -58,6 +160,9 @@ export function WarRoomView({
   onApproveHeal,
   approving,
   onAskCitation,
+  liveEvents,
+  runningNodes,
+  modelInfo,
 }: Props) {
   const [selectedNodeId, setSelectedNodeId] = useState<string>('critic_verifier');
 
@@ -104,6 +209,11 @@ export function WarRoomView({
 
   const codeFindings = incident?.code_findings || {};
   const critic = incident?.critic_report;
+  const trace = incident?.agent_trace || [];
+  const llmCost = trace.reduce((acc, s) => acc + (s.cost_usd || 0), 0);
+  const ftCalls = trace.filter((s) => isFineTuned(s.model_name)).length;
+  const agentModel =
+    ftCalls > 0 ? 'Fine-tuned' : modelInfo?.llm_mode === 'live' ? 'Cloud' : trace.length ? 'Deterministic' : '—';
 
   return (
     <div>
@@ -126,6 +236,37 @@ export function WarRoomView({
           ))}
         </div>
       )}
+
+      <div className="grid-kpi" style={{ marginBottom: 16 }}>
+        <Kpi
+          icon={<Gauge size={18} />}
+          label="Incident"
+          value={incident ? incident.status.replace('_', ' ').toUpperCase() : 'STANDBY'}
+          sub={incident ? `${incident.id} · ${incident.severity}` : 'no active incident'}
+          tone={!incident ? '' : incident.status === 'healed' ? 'emerald' : runningNodes.length ? 'crimson' : 'amber'}
+        />
+        <Kpi
+          icon={<Clock3 size={18} />}
+          label="MTTD / MTTR"
+          value={incident?.mttd_seconds != null ? `${incident.mttd_seconds}s` : runningNodes.length ? 'live…' : '—'}
+          sub={incident?.mttr_seconds != null ? `healed in ${incident.mttr_seconds}s` : 'time to diagnose'}
+          tone="cyan"
+        />
+        <Kpi
+          icon={<ShieldCheck size={18} />}
+          label="Critic Verifier"
+          value={critic ? (critic.passed ? 'PASSED' : 'BLOCKED') : '—'}
+          sub={critic ? `${critic.attempts || 1} attempt(s) · conf ${incident?.mitigation ? Math.round(incident.mitigation.confidence_score * 100) : 0}%` : 'syntax · safety · citations'}
+          tone={critic ? (critic.passed ? 'emerald' : 'crimson') : ''}
+        />
+        <Kpi
+          icon={ftCalls ? <BrainCircuit size={18} /> : <DollarSign size={18} />}
+          label="Agent LLM"
+          value={agentModel}
+          sub={trace.length ? `${ftCalls}/${trace.filter((s) => s.tokens_in > 0).length} calls · $${llmCost.toFixed(4)}` : modelInfo?.reasoning_model || ''}
+          tone={ftCalls ? 'violet' : ''}
+        />
+      </div>
 
       {/* Hero 1: Interactive Live Multi-Agent Pipeline SVG */}
       <div className="panel">
@@ -176,16 +317,18 @@ export function WarRoomView({
             const a = PIPELINE_NODES.find((n) => n.id === fromId)!;
             const b = PIPELINE_NODES.find((n) => n.id === toId)!;
             const active = Boolean(stepByNode[toId]);
+            const flowing = runningNodes.includes(toId);
             return (
               <line
                 key={`${fromId}-${toId}`}
+                className={flowing ? 'edge-flow' : undefined}
                 x1={a.x + 52}
                 y1={a.y}
                 x2={b.x - 54}
                 y2={b.y}
-                stroke={active ? '#06B6D4' : '#334155'}
-                strokeWidth={active ? 2.2 : 1.5}
-                strokeDasharray={active ? undefined : '4 4'}
+                stroke={flowing ? '#a78bfa' : active ? '#06B6D4' : '#334155'}
+                strokeWidth={active || flowing ? 2.2 : 1.5}
+                strokeDasharray={flowing ? '6 5' : active ? undefined : '4 4'}
                 markerEnd={active ? 'url(#arrowCyan)' : 'url(#arrowSlate)'}
               />
             );
@@ -194,6 +337,8 @@ export function WarRoomView({
           {PIPELINE_NODES.map((node) => {
             const step = stepByNode[node.id];
             const isSelected = selectedNodeId === node.id;
+            const running = runningNodes.includes(node.id);
+            const ft = isFineTuned(step?.model_name);
             let stroke = '#334155';
             let fill = '#0D131F';
             let textCol = '#94A3B8';
@@ -206,11 +351,19 @@ export function WarRoomView({
               fill = 'rgba(245,158,11,0.14)';
               textCol = '#FDE68A';
             }
+            if (running) {
+              stroke = '#a78bfa';
+              fill = 'rgba(139,92,246,0.18)';
+              textCol = '#ede9fe';
+            } else if (ft && step) {
+              stroke = '#a78bfa';
+            }
             return (
               <g
                 key={node.id}
                 transform={`translate(${node.x - 52}, ${node.y - 24})`}
                 style={{ cursor: 'pointer' }}
+                className={running ? 'node-running' : undefined}
                 onClick={() => setSelectedNodeId(node.id)}
               >
                 <rect
@@ -240,7 +393,11 @@ export function WarRoomView({
                   fontSize="9.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  {step ? `${step.latency_ms}ms • ${step.model_tier}` : 'idle'}
+                  {running
+                    ? 'thinking…'
+                    : step
+                    ? `${Math.round(step.latency_ms)}ms • ${shortModel(step.model_name) || step.model_tier}`
+                    : 'idle'}
                 </text>
               </g>
             );
@@ -265,6 +422,7 @@ export function WarRoomView({
             <div style={{ flex: 1, minWidth: 260 }}>
               <div className="mono" style={{ fontSize: 11, color: 'var(--cyan)', marginBottom: 3 }}>
                 NODE TRACE: {activeStep.node} [{activeStep.model_name}]
+                {isFineTuned(activeStep.model_name) && <span className="ft-pill">★ FINE-TUNED</span>}
               </div>
               <div style={{ fontSize: 13, color: 'var(--text-primary)' }}>{activeStep.summary}</div>
             </div>
@@ -282,6 +440,8 @@ export function WarRoomView({
       {/* Main 2-column grid */}
       <div className="grid-warroom">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <LiveFeed events={liveEvents} running={runningNodes} />
+
           <div className="panel">
             <div className="panel-header">
               <div className="panel-title">
@@ -475,7 +635,9 @@ export function WarRoomView({
               <div>
                 <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>{incident.title}</div>
                 <p style={{ margin: 0, fontSize: 13, lineHeight: 1.55, color: 'var(--text-secondary)' }}>
-                  {incident.mitigation?.root_cause_summary || 'Agents investigating...'}
+                  {incident.mitigation?.root_cause_summary || (
+                    <span className="shimmer-text">Agents correlating telemetry, AST and GraphRAG evidence…</span>
+                  )}
                 </p>
               </div>
 
@@ -596,7 +758,14 @@ export function WarRoomView({
                       : 'rgba(245,158,11,0.08)',
                 }}
               >
-                {incident.status === 'healed' ? (
+                {incident.status === 'investigating' || incident.status === 'detecting' ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span className="spinner" />
+                    <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                      Investigation in progress — the guardrail gate opens once the Critic approves a patch.
+                    </div>
+                  </div>
+                ) : incident.status === 'healed' ? (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <CheckCircle2 size={18} color="var(--emerald)" />

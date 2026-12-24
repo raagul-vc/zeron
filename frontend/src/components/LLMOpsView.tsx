@@ -187,7 +187,9 @@ export function LLMOpsView({ metrics, onRunEval }: Props) {
                       {s.model_tier}
                     </span>
                   </td>
-                  <td>{s.model_name}</td>
+                  <td style={s.model_name.startsWith('zeron-sre') ? { color: 'var(--violet-soft)', fontWeight: 600 } : undefined}>
+                    {s.model_name.startsWith('zeron-sre') ? `★ ${s.model_name}` : s.model_name}
+                  </td>
                   <td>{s.duration_ms || s.latency_ms} ms</td>
                   <td>
                     {s.tokens_in} / {s.tokens_out}

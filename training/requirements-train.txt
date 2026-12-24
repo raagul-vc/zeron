@@ -1,0 +1,14 @@
+# Local fine-tuning + model serving stack (separate venv: .venv-train)
+#
+#   py -3.13 -m venv .venv-train
+#   .venv-train\Scripts\pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+#   .venv-train\Scripts\pip install -r training\requirements-train.txt -r backend\requirements.txt
+#
+# Tested on Windows 11, RTX 3050 Laptop (4 GB), CUDA driver 13.x. Versions known to work together:
+transformers==5.27.1
+peft==0.22.0
+accelerate==1.16.0
+bitsandbytes==0.51.0
+datasets==5.2.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -254,6 +255,12 @@ RUNBOOKS: list[dict[str, Any]] = [
     },
 ]
 
+def seed_fingerprint() -> str:
+    """Hash of the built-in seed knowledge; a persisted graph with a different hash is re-seeded."""
+    payload = json.dumps([SERVICES, SERVICE_EDGES, GIT_COMMITS, POSTMORTEMS, RUNBOOKS], sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_:-]+")
 
 
@@ -286,7 +293,12 @@ class HybridGraphRAG:
             if self.graph_path.exists():
                 try:
                     raw = json.loads(self.graph_path.read_text(encoding="utf-8"))
-                    self.graph = nx.node_link_graph(raw, directed=True, multigraph=True)
+                    if (raw.get("graph") or {}).get("seed_fingerprint") != seed_fingerprint():
+                        # Seed commits/postmortems/runbooks changed since this file was written:
+                        # rebuild from code; learned postmortems are re-attached from SQLite below.
+                        self._seed_graph()
+                    else:
+                        self.graph = nx.node_link_graph(raw, directed=True, multigraph=True)
                 except Exception:
                     self._seed_graph()
             else:
@@ -375,6 +387,7 @@ class HybridGraphRAG:
             )
             g.add_edge(f"service:{rb['service']}", rb["id"], relation="AFFECTED_IN")
 
+        g.graph["seed_fingerprint"] = seed_fingerprint()
         self.graph = g
 
     def _attach_postmortem(

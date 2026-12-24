@@ -247,3 +247,99 @@ export interface HealthResponse {
   graph_edges: number;
   llm_mode: 'local_ollama' | 'live' | 'deterministic_offline' | string;
 }
+
+export interface TrainLogEntry {
+  step?: number;
+  epoch?: number;
+  loss?: number;
+  eval_loss?: number;
+  learning_rate?: number;
+}
+
+export interface TrainMeta {
+  base_model: string;
+  dataset?: string;
+  train_samples: number;
+  val_samples: number;
+  epochs: number;
+  learning_rate: number;
+  lora_rank: number;
+  train_loss: number;
+  final_eval_loss: number;
+  train_runtime_sec: number;
+  gpu: string;
+  peak_vram_gb: number;
+  log_history: TrainLogEntry[];
+}
+
+export interface EvalTaskRow {
+  n: number;
+  json_valid_pct: number;
+  key_field_pct: number;
+  patch_safe_pct?: number;
+  exact_patch_pct?: number;
+}
+
+export interface EvalSide {
+  by_task: Record<string, EvalTaskRow>;
+  overall: { n: number; json_valid_pct: number; key_field_pct: number; tokens_per_sec: number };
+}
+
+export interface EvalReport {
+  base_model: string;
+  val_samples: number;
+  fine_tuned: EvalSide;
+  base?: EvalSide;
+  eval_runtime_sec?: number;
+}
+
+export interface ModelServerHealth {
+  status: string;
+  base_model: string;
+  adapter?: string | null;
+  precision: string;
+  served_models: string[];
+  requests: number;
+  tokens_per_sec: number;
+  uptime_sec: number;
+}
+
+export interface ModelInfo {
+  llm_mode: string;
+  fast_model: string;
+  reasoning_model: string;
+  endpoint: {
+    configured: boolean;
+    reachable: boolean;
+    base_url?: string;
+    models?: string[];
+    server?: ModelServerHealth;
+    error?: string;
+  };
+  training: TrainMeta | null;
+  eval: EvalReport | null;
+}
+
+export type PlaygroundTier = 'fast' | 'reasoning' | 'critic';
+
+export interface PlaygroundResponse {
+  model: string;
+  tier: PlaygroundTier;
+  content: string;
+  parsed_json: Record<string, unknown> | null;
+  latency_ms: number;
+  usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+}
+
+export interface LiveEvent {
+  id: number;
+  event: string;
+  timestamp: string;
+  node?: string;
+  tier?: string;
+  model_name?: string;
+  latency_ms?: number;
+  summary?: string;
+  attempt?: number;
+  error?: string;
+}

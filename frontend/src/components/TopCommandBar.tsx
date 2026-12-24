@@ -1,8 +1,10 @@
-import { Flame, Bot, RotateCcw, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
-import type { ChaosScenario, HealthResponse } from '../types';
+import { Flame, Bot, BrainCircuit, RotateCcw, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
+import type { ChaosScenario, HealthResponse, ModelInfo } from '../types';
 
 interface Props {
   health: HealthResponse | null;
+  modelInfo: ModelInfo | null;
+  onOpenModelLab: () => void;
   scenario: ChaosScenario;
   onScenarioChange: (s: ChaosScenario) => void;
   onInjectFault: () => void;
@@ -20,14 +22,10 @@ const SCENARIO_LABELS: Record<ChaosScenario, string> = {
   latency_spike: 'Latency Spike (PSP Timeout)',
 };
 
-const LLM_MODE_BADGES: Record<string, { label: string; tone: string; title: string }> = {
-  local_ollama: { label: 'LLM: LOCAL / COLAB', tone: 'emerald', title: 'Routing to LOCAL_LLM_BASE_URL (Ollama / vLLM / Colab) at $0.00 per call' },
-  live: { label: 'LLM: CLOUD', tone: 'cyan', title: 'Routing to Anthropic / OpenAI API keys' },
-  deterministic_offline: { label: 'LLM: OFFLINE', tone: 'amber', title: 'No model configured: deterministic offline engine' },
-};
-
 export function TopCommandBar({
   health,
+  modelInfo,
+  onOpenModelLab,
   scenario,
   onScenarioChange,
   onInjectFault,
@@ -38,7 +36,22 @@ export function TopCommandBar({
   onToggleCopilot,
 }: Props) {
   const isIncident = health?.system_state === 'INCIDENT ACTIVE';
-  const llmBadge = health?.llm_mode ? LLM_MODE_BADGES[health.llm_mode] : undefined;
+  const mode = modelInfo?.llm_mode || health?.llm_mode;
+  const reachable = modelInfo?.endpoint.reachable;
+  const chip =
+    mode === 'local_ollama'
+      ? {
+          tone: reachable ? 'emerald' : 'amber',
+          label: reachable ? `FINE-TUNED · ${modelInfo?.reasoning_model ?? 'local'}` : 'LOCAL MODEL OFFLINE',
+          title: reachable
+            ? `Agents run on your fine-tuned model at ${modelInfo?.endpoint.base_url} — $0.00 per call`
+            : 'LOCAL_LLM_BASE_URL unreachable: agents fall back to the deterministic engine',
+        }
+      : mode === 'live'
+      ? { tone: 'cyan', label: 'CLOUD LLM', title: 'Routing to Anthropic / OpenAI API keys' }
+      : mode
+      ? { tone: 'amber', label: 'OFFLINE ENGINE', title: 'No model configured: deterministic offline engine' }
+      : null;
 
   return (
     <header className="top-bar">
@@ -47,7 +60,7 @@ export function TopCommandBar({
           <div className="brand-badge">
             <Zap size={18} />
           </div>
-          <span>ZERON</span>
+          <span className="brand-word">ZERON</span>
           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
             AUTONOMOUS AI SRE {health?.version ? `v${health.version}` : ''}
           </span>
@@ -59,10 +72,12 @@ export function TopCommandBar({
           <span>{health?.system_state || 'HEALTHY'}</span>
         </div>
 
-        {llmBadge && (
-          <span className={`badge ${llmBadge.tone} mono`} title={llmBadge.title}>
-            {llmBadge.label}
-          </span>
+        {chip && (
+          <button className={`model-chip ${chip.tone}`} title={chip.title} onClick={onOpenModelLab}>
+            <span className="pulse-dot" />
+            <BrainCircuit size={13} />
+            <span className="mono">{chip.label}</span>
+          </button>
         )}
       </div>
 
@@ -82,7 +97,7 @@ export function TopCommandBar({
 
         <button className="btn btn-chaos" onClick={onInjectFault} disabled={injecting}>
           <Flame size={15} />
-          {injecting ? 'Injecting & Investigating...' : 'Inject Fault'}
+          {injecting ? 'Agents investigating…' : 'Inject Fault'}
         </button>
 
         <button
