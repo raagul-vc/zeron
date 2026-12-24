@@ -42,7 +42,12 @@
 | GraphRAG Recall@5 | **0.80** (hybrid RRF) |
 | Fine-tuned Qwen2.5-Coder-1.5B (QLoRA) | val loss **0.063** |
 
-<!-- RESULTS -->
+**Fine-tuned vs base model** (61 held-out samples, [report](training/reports/eval_report.json)):
+
+| | Base | Fine-tuned |
+| --- | --- | --- |
+| Valid JSON replies | 93.4% | **98.4%** |
+| Correct key fields | 52.5% | **82.0%** |
 
 ## Quick start
 

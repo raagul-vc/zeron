@@ -1340,3 +1340,102 @@ kbd {
 }
 .kpi-tile > div { min-width: 0; }
 .kpi-value { font-size: clamp(16px, 1.35vw, 21px); }
+
+/* ---- v6: mobile-first polish ---- */
+.incident-strip { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.incident-strip > * { flex: 0 0 auto; }
+.hscroll { min-width: 0; }
+.btn-label-short { display: none; }
+.mobile-approve { display: none; }
+
+@media (max-width: 720px) {
+  /* header: brand row, scenario row, action row */
+  .app-shell > .top-bar { position: relative; }
+  .top-bar { padding: 10px 12px; gap: 8px; }
+  .brand-group { gap: 8px; flex-wrap: nowrap; justify-content: space-between; width: 100%; }
+  .brand-emblem { gap: 8px; font-size: 14px; }
+  .brand-badge { width: 30px; height: 30px; }
+  .health-pill { padding: 4px 9px; font-size: 10px; gap: 6px; white-space: nowrap; }
+  .model-chip { padding: 5px 8px; flex: 0 0 auto; }
+  .model-chip-label { display: none; }
+  .controls-group { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; width: 100%; }
+  .controls-group > * { flex: none; }
+  .controls-group .select-input { grid-column: 1 / -1; max-width: none; width: 100%; height: 38px; }
+  .controls-group .btn { height: 38px; justify-content: center; }
+  .controls-group .btn-chaos { min-width: 0; }
+  .btn-label { display: none; }
+  .btn-label-full { display: none; }
+  .btn-label-short { display: inline; }
+
+  /* bottom tab bar replaces the left rail */
+  .workspace { display: block; }
+  .left-rail {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    width: auto;
+    height: auto;
+    flex-direction: row;
+    justify-content: space-around;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    gap: 4px;
+    border-right: 0;
+    border-top: 1px solid var(--border-slate);
+    background: rgba(6, 9, 15, 0.94);
+    backdrop-filter: blur(14px);
+  }
+  .rail-btn { flex: 1; width: auto; max-width: 96px; height: 50px; }
+  .main-content { padding: 12px 10px 92px; }
+
+  /* war room */
+  .incident-strip { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -10px 12px; padding: 0 10px; }
+  .incident-strip::-webkit-scrollbar { display: none; }
+  .grid-kpi { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 8px; }
+  .kpi-tile { padding: 10px; gap: 8px; }
+  .kpi-icon { display: none; }
+  .kpi-value { font-size: 16px; }
+  .kpi-sub { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .panel { padding: 12px; }
+  .panel-title { font-size: 12.5px; }
+  .hscroll { overflow-x: auto; margin: 0 -12px; padding: 0 12px; scrollbar-width: thin; }
+  .pipeline-svg { min-width: 760px; }
+  .blast-svg { min-width: 460px; height: auto !important; }
+  .diff-box { font-size: 10.5px; }
+
+  /* graph explorer: readable canvas, scroll sideways */
+  .graph-stage { overflow-x: auto; }
+  .kg-svg { min-width: 620px; max-height: none; }
+
+  /* floating approve CTA above the tab bar */
+  .mobile-approve {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: calc(70px + env(safe-area-inset-bottom));
+    z-index: 45;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 8px 8px 12px;
+    border-radius: 12px;
+    background: rgba(13, 19, 31, 0.96);
+    border: 1px solid rgba(245, 158, 11, 0.5);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 24px rgba(245, 158, 11, 0.15);
+    backdrop-filter: blur(12px);
+    animation: fade-up 0.25s ease;
+  }
+  .mobile-approve-text { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; color: var(--amber); white-space: nowrap; overflow: hidden; }
+  .mobile-approve-text .mono { color: var(--text-primary); }
+  .mobile-approve .btn { flex: 0 0 auto; white-space: nowrap; }
+  .app-shell:has(.mobile-approve) .main-content { padding-bottom: 150px; }
+
+  .toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
+  .copilot-drawer { width: 100vw; border-left: 0; }
+  .palette-backdrop { padding-top: 10vh; }
+}
+@media (max-width: 720px) {
+  .app-shell > .mobile-approve { position: fixed; z-index: 45; }
+}

@@ -1,0 +1,158 @@
+{
+  "base_model": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+  "adapter": "training\\outputs\\zeron-sre-lora",
+  "val_samples": 61,
+  "fine_tuned": {
+    "by_task": {
+      "anomaly_classification": {
+        "n": 4,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0
+      },
+      "critic_review": {
+        "n": 5,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0
+      },
+      "log_triage": {
+        "n": 6,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0
+      },
+      "real_anomaly_window": {
+        "n": 6,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 50.0
+      },
+      "real_bug_localization_fix": {
+        "n": 6,
+        "json_valid_pct": 83.3,
+        "key_field_pct": 83.3,
+        "diff_ast_parse_pct": 50.0,
+        "function_match_pct": 50.0
+      },
+      "real_critic_review": {
+        "n": 6,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 83.3
+      },
+      "real_log_burst_summary": {
+        "n": 6,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 0.0
+      },
+      "real_log_triage": {
+        "n": 6,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0
+      },
+      "root_cause": {
+        "n": 4,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0,
+        "patch_safe_pct": 100.0,
+        "exact_patch_pct": 100.0
+      },
+      "runtime_code_archaeologist": {
+        "n": 4,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0,
+        "patch_safe_pct": 100.0,
+        "exact_patch_pct": 75.0
+      },
+      "runtime_mitigation": {
+        "n": 4,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0
+      },
+      "runtime_telemetry": {
+        "n": 4,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0
+      }
+    },
+    "overall": {
+      "n": 61,
+      "json_valid_pct": 98.4,
+      "key_field_pct": 82.0,
+      "tokens_per_sec": 5.8
+    }
+  },
+  "base": {
+    "by_task": {
+      "anomaly_classification": {
+        "n": 4,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 25.0
+      },
+      "critic_review": {
+        "n": 5,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 60.0
+      },
+      "log_triage": {
+        "n": 6,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 0.0
+      },
+      "real_anomaly_window": {
+        "n": 6,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 66.7
+      },
+      "real_bug_localization_fix": {
+        "n": 6,
+        "json_valid_pct": 66.7,
+        "key_field_pct": 66.7,
+        "diff_ast_parse_pct": 0.0,
+        "function_match_pct": 50.0
+      },
+      "real_critic_review": {
+        "n": 6,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 83.3
+      },
+      "real_log_burst_summary": {
+        "n": 6,
+        "json_valid_pct": 83.3,
+        "key_field_pct": 0.0
+      },
+      "real_log_triage": {
+        "n": 6,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 0.0
+      },
+      "root_cause": {
+        "n": 4,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0,
+        "patch_safe_pct": 25.0,
+        "exact_patch_pct": 0.0
+      },
+      "runtime_code_archaeologist": {
+        "n": 4,
+        "json_valid_pct": 75.0,
+        "key_field_pct": 75.0,
+        "patch_safe_pct": 0.0,
+        "exact_patch_pct": 0.0
+      },
+      "runtime_mitigation": {
+        "n": 4,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0
+      },
+      "runtime_telemetry": {
+        "n": 4,
+        "json_valid_pct": 100.0,
+        "key_field_pct": 100.0
+      }
+    },
+    "overall": {
+      "n": 61,
+      "json_valid_pct": 93.4,
+      "key_field_pct": 52.5,
+      "tokens_per_sec": 12.1
+    }
+  },
+  "eval_runtime_sec": 2771.1
+}

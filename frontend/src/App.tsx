@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
 import { api, subscribeIncidentStream } from './api';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { CopilotDrawer } from './components/CopilotDrawer';
@@ -312,6 +313,20 @@ export function App() {
         incidentId={activeIncident?.id}
         prefillQuery={copilotPrefill}
       />
+
+      {activeIncident?.status === 'awaiting_approval' && (
+        <div className="mobile-approve" role="region" aria-label="Pending approval">
+          <div className="mobile-approve-text">
+            <span className="pulse-dot" />
+            <span className="mono">{activeIncident.id}</span>
+            <span>awaiting approval</span>
+          </div>
+          <button className="btn btn-heal" onClick={() => void handleApproveHeal(activeIncident.id)} disabled={approving}>
+            <ShieldCheck size={14} />
+            {approving ? 'Healing…' : 'Approve & Heal'}
+          </button>
+        </div>
+      )}
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} actions={paletteActions} />
 

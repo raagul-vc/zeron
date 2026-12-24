@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Box, FileWarning, GitCommitHorizontal, Link2, Search, Server, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
 import type { CitationItem, GraphNode, GraphResponse } from '../types';
@@ -89,6 +89,12 @@ const META_KEYS: Array<[string, string]> = [
 ];
 
 export function GraphExplorerView({ graph }: Props) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  // On narrow screens the canvas scrolls sideways: start centred on the graph
+  useEffect(() => {
+    const el = stageRef.current;
+    if (el && el.scrollWidth > el.clientWidth) el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
+  }, [graph == null]);
   const [query, setQuery] = useState('checkout-service N+1 SQL timeout');
   const [serviceFilter, setServiceFilter] = useState('');
   const [hits, setHits] = useState<CitationItem[] | null>(null);
@@ -176,7 +182,7 @@ export function GraphExplorerView({ graph }: Props) {
           </div>
         </div>
 
-        <div className="graph-stage">
+        <div className="graph-stage" ref={stageRef}>
           {nodes.length === 0 ? (
             <div className="empty-note">Loading knowledge graph…</div>
           ) : (

@@ -220,7 +220,7 @@ export function WarRoomView({
   return (
     <div>
       {incidents.length > 0 && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+        <div className="incident-strip">
           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>INCIDENTS:</span>
           {incidents.slice(0, 6).map((inc) => (
             <button
@@ -296,7 +296,8 @@ export function WarRoomView({
           </div>
         </div>
 
-        <svg viewBox="0 0 965 172" style={{ width: '100%', height: 158, display: 'block' }}>
+        <div className="hscroll">
+        <svg className="pipeline-svg" viewBox="0 0 965 172" style={{ width: '100%', height: 158, display: 'block' }}>
           <defs>
             <marker id="arrowCyan" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
               <path d="M0,0 L6,3 L0,6 Z" fill="#06B6D4" />
@@ -405,6 +406,7 @@ export function WarRoomView({
             );
           })}
         </svg>
+        </div>
 
         {activeStep && (
           <div
@@ -539,7 +541,8 @@ export function WarRoomView({
               </div>
             </div>
 
-            <svg viewBox="0 0 530 220" style={{ width: '100%', height: 215 }}>
+            <div className="hscroll">
+            <svg className="blast-svg" viewBox="0 0 530 220" style={{ width: '100%', height: 215 }}>
               {serviceEdges.map((e, idx) => {
                 const src = SERVICE_LAYOUT[e.source];
                 const dst = SERVICE_LAYOUT[e.target];
@@ -606,6 +609,7 @@ export function WarRoomView({
                 );
               })}
             </svg>
+            </div>
           </div>
         </div>
 

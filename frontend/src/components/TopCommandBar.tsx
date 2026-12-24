@@ -75,10 +75,10 @@ export function TopCommandBar({
         </div>
 
         {chip && (
-          <button className={`model-chip ${chip.tone}`} title={chip.title} onClick={onOpenModelLab}>
+          <button className={`model-chip ${chip.tone}`} title={chip.title} aria-label={chip.label} onClick={onOpenModelLab}>
             <span className="pulse-dot" />
             <BrainCircuit size={13} />
-            <span className="mono">{chip.label}</span>
+            <span className="mono model-chip-label">{chip.label}</span>
           </button>
         )}
       </div>
@@ -104,25 +104,28 @@ export function TopCommandBar({
 
         <button className="btn btn-chaos" onClick={onInjectFault} disabled={injecting}>
           <Flame size={15} />
-          {injecting ? 'Agents investigating…' : 'Inject Fault'}
+          <span className="btn-label-full">{injecting ? 'Agents investigating…' : 'Inject Fault'}</span>
+          <span className="btn-label-short">{injecting ? 'Investigating…' : 'Inject'}</span>
         </button>
 
         <button
           className="btn"
+          aria-label="Reset sandbox"
           onClick={onResetSandbox}
           disabled={resetting}
           title="Revert sandbox code patches & clear faults"
         >
           <RotateCcw size={14} />
-          {resetting ? 'Resetting...' : 'Reset Sandbox'}
+          <span className="btn-label">{resetting ? 'Resetting...' : 'Reset Sandbox'}</span>
         </button>
 
         <button
           className={`btn ${copilotOpen ? 'btn-cyan' : ''}`}
           onClick={onToggleCopilot}
+          aria-label="AI Copilot"
         >
           <Bot size={15} />
-          AI Copilot
+          <span className="btn-label">AI Copilot</span>
         </button>
       </div>
     </header>
