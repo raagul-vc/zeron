@@ -273,6 +273,24 @@ class ScenarioEvalResult(BaseModel):
     router_savings_pct: float
 
 
+class RealDatasetMetrics(BaseModel):
+    """Detection-layer scores on real public datasets (NAB + Loghub); see backend/app/evals/real_benchmarks.py."""
+
+    nab_source: Optional[str] = None  # "real" | "fixture" | "mixed"
+    nab_best_variant: Optional[str] = None
+    nab_precision: Optional[float] = None
+    nab_recall: Optional[float] = None
+    nab_f1: Optional[float] = None
+    loghub_source: Optional[str] = None
+    loghub_compression_ratio: Optional[float] = None
+    loghub_purity: Optional[float] = None
+    loghub_top_cluster_purity: Optional[float] = None
+    nab_variants: dict[str, dict[str, float]] = Field(default_factory=dict)
+    loghub_datasets: list[dict[str, Any]] = Field(default_factory=list)
+    generated_at: Optional[str] = None
+    error: Optional[str] = None
+
+
 class EvalRunResult(BaseModel):
     eval_id: str
     created_at: str
@@ -284,6 +302,8 @@ class EvalRunResult(BaseModel):
     avg_mttd_ms: float
     model_router_cost_savings_pct: float
     scenario_results: list[ScenarioEvalResult] = Field(default_factory=list)
+    llm_mode: Optional[str] = None
+    real_datasets: Optional[RealDatasetMetrics] = None
 
 
 class LLMOpsMetricsResponse(BaseModel):

@@ -2,21 +2,51 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Optional
 
 from backend.app.agents import GuardrailsEngine, IncidentOrchestrator, ModelRouter, SSEEventBus
 from backend.app.anomaly import SCENARIO_SPECS, TelemetrySandbox
 from backend.app.config import Settings
 from backend.app.db import Database
+from backend.app.evals.real_benchmarks import DATASETS_DIR, headline_metrics, run_real_benchmarks
 from backend.app.graphrag import HybridGraphRAG
 from backend.app.schemas import (
     ChaosScenario,
     EvalRunResult,
+    RealDatasetMetrics,
     ScenarioEvalResult,
     utc_now_iso,
 )
+
+
+_LOG = logging.getLogger("zeron.evals")
+
+
+def real_dataset_metrics(datasets_dir: Path = DATASETS_DIR,
+                         pretrained_path: Optional[Path] = None) -> RealDatasetMetrics:
+    """NAB + Loghub benchmark (cached on disk by input fingerprint; fixtures when data is absent)."""
+    try:
+        report = run_real_benchmarks(datasets_dir, pretrained_path)
+    except Exception as exc:  # never fail the scenario eval because of the dataset benchmark
+        _LOG.warning("real-dataset benchmark failed: %s", exc)
+        return RealDatasetMetrics(error=str(exc))
+    nab = report.get("nab", {})
+    return RealDatasetMetrics(
+        **headline_metrics(report),
+        nab_variants=nab.get("aggregate", {}),
+        loghub_datasets=[
+            {k: d[k] for k in ("dataset", "source", "lines", "ground_truth_templates", "clusters",
+                               "compression_ratio", "purity", "adjusted_rand_index")}
+            | {"top_cluster_purity": d["top_anomaly_cluster"]["purity"]}
+            for d in report.get("loghub", {}).get("datasets", [])
+        ],
+        generated_at=report.get("generated_at"),
+    )
 
 
 async def run_benchmark_eval(live_db: Database, base_settings: Settings) -> EvalRunResult:
@@ -122,6 +152,10 @@ async def run_benchmark_eval(live_db: Database, base_settings: Settings) -> Eval
         avg_mttd_ms=avg_mttd_ms,
         model_router_cost_savings_pct=max(0.0, router_savings),
         scenario_results=scenario_results,
+        llm_mode=base_settings.llm_mode,
+        real_datasets=await asyncio.to_thread(
+            real_dataset_metrics, base_settings.datasets_dir or DATASETS_DIR, base_settings.anomaly_model_path
+        ),
     )
     live_db.save_eval_run(result)
     return result
